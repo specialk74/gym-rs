@@ -1,0 +1,1068 @@
+//! Exercises, routine, sessions and progression rules: pure logic shared by server
+//! and browser.
+//!
+//! Weights are in grams, so that half-kilo plates stay exact. The load of a set means:
+//! grams on each side for a barbell, the weight of each dumbbell, the extra weight
+//! for a bodyweight exercise.
+
+use std::collections::BTreeSet;
+
+use serde::{Deserialize, Serialize};
+
+pub const KG: u32 = 1000;
+/// Sessions in a row needed before proposing a change.
+pub const STREAK: usize = 2;
+/// After this many days without training, a lighter session is offered.
+pub const LONG_BREAK_DAYS: i64 = 14;
+/// Sessions with an exercise during which an easy rating makes a bigger jump, to
+/// find the right weight soon.
+pub const CALIBRATION: usize = 3;
+/// Plate sizes known to the app.
+pub const PLATE_SIZES: [u32; 6] = [10 * KG, 5 * KG, 2 * KG, KG, 500, 250];
+/// Pause after a warm-up set.
+pub const RAMP_REST: u32 = 60;
+/// Seconds to do a set, for the estimated length of a session.
+const SET_TIME: u32 = 45;
+const WARMUP_TIME: u32 = 300;
+
+// ---------------------------------------------------------------------------
+// Exercises
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Equipment {
+    /// A barbell weighing these grams.
+    Bar(u32),
+    Dumbbells,
+    /// One dumbbell, held with both hands.
+    Dumbbell,
+    Body,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Info {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub equipment: Equipment,
+    /// Repetitions: from the first to the second, then more weight. Equal: strength
+    /// work, only the weight grows.
+    pub reps: (u32, u32),
+    /// Repetitions counted for each leg.
+    pub per_leg: bool,
+    /// Load when it enters the routine.
+    pub start: u32,
+    /// Warm-up sets before the first one: repetitions and % of the weight.
+    pub ramp: &'static [(u32, u32)],
+    /// Mastered at the most repetitions, this exercise takes its place.
+    pub then: Option<&'static str>,
+    /// Bodyweight exercise that can get extra weight.
+    pub weighted: bool,
+    pub how: &'static str,
+}
+
+const BAR: Equipment = Equipment::Bar(8 * KG);
+const SHORT_BAR: Equipment = Equipment::Bar(6 * KG);
+
+pub const CATALOG: &[Info] = &[
+    Info { id: "squat", name: "Squat", equipment: BAR, reps: (5, 5), per_leg: false, start: 25 * KG,
+        ramp: &[(5, 50), (3, 75)], then: None, weighted: false, how: "Nel rack, con i fermi poco sotto la profondità del tuo squat." },
+    Info { id: "bench", name: "Bench", equipment: BAR, reps: (5, 5), per_leg: false, start: 20 * KG,
+        ramp: &[(5, 60)], then: None, weighted: false, how: "Nel rack, con i fermi all'altezza del petto: da solo è la sicurezza." },
+    Info { id: "row", name: "Rematore", equipment: BAR, reps: (8, 12), per_leg: false, start: 15 * KG,
+        ramp: &[], then: None, weighted: false, how: "Busto inclinato e schiena piatta, il bilanciere sale verso l'ombelico." },
+    Info { id: "bicep", name: "Bicep", equipment: SHORT_BAR, reps: (10, 12), per_leg: false, start: 10 * KG,
+        ramp: &[], then: None, weighted: false, how: "Gomiti fermi ai fianchi, senza slancio." },
+    Info { id: "deadlift", name: "Deadlift", equipment: BAR, reps: (5, 5), per_leg: false, start: 25 * KG,
+        ramp: &[(5, 50), (3, 75)], then: None, weighted: false, how: "Ogni ripetizione parte da ferma, a terra." },
+    Info { id: "military", name: "Military", equipment: SHORT_BAR, reps: (8, 10), per_leg: false, start: 11 * KG,
+        ramp: &[(5, 60)], then: None, weighted: false, how: "In piedi, glutei e addome contratti, senza inarcare la schiena." },
+    Info { id: "pullup", name: "Trazioni", equipment: Equipment::Body, reps: (3, 8), per_leg: false, start: 0,
+        ramp: &[], then: None, weighted: true, how: "Dalla sbarra a braccia tese fino al mento sopra la sbarra." },
+    Info { id: "negative", name: "Trazioni negative", equipment: Equipment::Body, reps: (3, 5), per_leg: false, start: 0,
+        ramp: &[], then: Some("pullup"), weighted: false,
+        how: "Sali con un salto o dalla panca, mento sopra la sbarra, poi scendi lentissimo: 3-5 secondi fino a braccia tese." },
+    Info { id: "inv_row", name: "Rematore inverso", equipment: Equipment::Body, reps: (8, 12), per_leg: false, start: 0,
+        ramp: &[], then: None, weighted: false,
+        how: "Bilanciere nel rack all'altezza della vita, appeso sotto col corpo dritto: tira il petto alla sbarra. Più sei orizzontale, più è difficile." },
+    Info { id: "lunge", name: "Affondi", equipment: Equipment::Dumbbells, reps: (10, 12), per_leg: true, start: 10 * KG,
+        ramp: &[], then: None, weighted: false, how: "Un manubrio per mano, passo lungo, ginocchio dietro quasi a terra." },
+    Info { id: "rdl", name: "Stacco rumeno", equipment: BAR, reps: (8, 12), per_leg: false, start: 20 * KG,
+        ramp: &[], then: None, weighted: false, how: "Gambe quasi tese, il bilanciere scende lungo le cosce fino a metà tibia." },
+    Info { id: "split", name: "Split squat bulgaro", equipment: Equipment::Dumbbells, reps: (8, 12), per_leg: true, start: 8 * KG,
+        ramp: &[], then: None, weighted: false, how: "Piede dietro sulla panca, scendi sulla gamba davanti." },
+    Info { id: "db_curl", name: "Curl manubri", equipment: Equipment::Dumbbells, reps: (10, 12), per_leg: false, start: 10 * KG,
+        ramp: &[], then: None, weighted: false, how: "Alternati, palmo che ruota verso l'alto salendo." },
+    Info { id: "hammer", name: "Hammer curl", equipment: Equipment::Dumbbells, reps: (10, 12), per_leg: false, start: 10 * KG,
+        ramp: &[], then: None, weighted: false, how: "Palmi rivolti uno verso l'altro per tutta la salita." },
+    Info { id: "incline", name: "Panca inclinata manubri", equipment: Equipment::Dumbbells, reps: (8, 12), per_leg: false, start: 12 * KG,
+        ramp: &[], then: None, weighted: false, how: "Panca a 30°, i manubri scendono ai lati del petto." },
+    Info { id: "goblet", name: "Goblet squat", equipment: Equipment::Dumbbell, reps: (8, 12), per_leg: false, start: 6 * KG,
+        ramp: &[], then: None, weighted: false,
+        how: "Un manubrio tenuto al petto con due mani, scendi con la schiena dritta e i talloni a terra." },
+    Info { id: "pushup", name: "Piegamenti", equipment: Equipment::Body, reps: (6, 15), per_leg: false, start: 0,
+        ramp: &[], then: None, weighted: false,
+        how: "Corpo dritto dalla testa ai talloni. Se sono troppo difficili, mani appoggiate sulla panca." },
+    Info { id: "db_bench", name: "Distensioni manubri", equipment: Equipment::Dumbbells, reps: (8, 12), per_leg: false, start: 4 * KG,
+        ramp: &[], then: None, weighted: false,
+        how: "Sdraiato sulla panca, i manubri salgono sopra il petto e scendono lenti ai lati." },
+    Info { id: "db_rdl", name: "Stacco rumeno manubri", equipment: Equipment::Dumbbells, reps: (8, 12), per_leg: false, start: 6 * KG,
+        ramp: &[], then: None, weighted: false,
+        how: "Schiena dritta, ginocchia appena piegate: spingi indietro i fianchi e i manubri scendono lungo le gambe." },
+];
+
+/// Routines to start from, for a new person: id, name, for whom.
+pub const TEMPLATES: [(&str, &str, &str); 3] = [
+    ("adulto", "Adulto", "Sedute A/B con bilanciere, pesi di partenza come i tuoi: per chi si allena già."),
+    ("principiante", "Principiante", "Le stesse sedute A/B, partendo quasi dal bilanciere vuoto per imparare la tecnica."),
+    ("ragazzi", "Ragazzi", "Manubri e corpo libero, 8-12 ripetizioni, niente carichi pesanti: per chi ha 12-15 anni."),
+];
+
+const UNKNOWN: Info = Info {
+    id: "", name: "Esercizio", equipment: Equipment::Body, reps: (8, 12), per_leg: false, start: 0, ramp: &[], then: None, weighted: false, how: "",
+};
+
+pub fn info(id: &str) -> &'static Info {
+    CATALOG.iter().find(|i| i.id == id).unwrap_or(&UNKNOWN)
+}
+
+impl Info {
+    /// What is lifted in all, in grams (0 for the body alone).
+    pub fn total(&self, load: u32) -> u32 {
+        match self.equipment {
+            Equipment::Bar(bar) => bar + 2 * load,
+            Equipment::Dumbbells => 2 * load,
+            Equipment::Dumbbell | Equipment::Body => load,
+        }
+    }
+
+    /// "58 kg", "manubri da 12 kg", "corpo libero", "+4 kg"
+    pub fn weight(&self, load: u32) -> String {
+        match self.equipment {
+            Equipment::Bar(_) => format!("{} kg", kg(self.total(load))),
+            Equipment::Dumbbells => format!("manubri da {} kg", kg(load)),
+            Equipment::Dumbbell => format!("manubrio da {} kg", kg(load)),
+            Equipment::Body if load == 0 => "corpo libero".into(),
+            Equipment::Body => format!("+{} kg", kg(load)),
+        }
+    }
+
+    /// "5", "10 per gamba"
+    pub fn reps_text(&self, reps: u32) -> String {
+        if self.per_leg { format!("{reps} per gamba") } else { reps.to_string() }
+    }
+
+    /// "Squat 5×58 kg"
+    pub fn describe(&self, reps: u32, load: u32) -> String {
+        let space = if matches!(self.equipment, Equipment::Bar(_)) { "" } else { " " };
+        format!("{} {}×{space}{}", self.name, self.reps_text(reps), self.weight(load))
+    }
+
+    fn is_strength(&self) -> bool {
+        self.reps.0 == self.reps.1
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Routine
+
+/// An exercise of a workout: `sets` sets of `reps` with `load`, after its warm-up.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Slot {
+    pub exercise: String,
+    pub sets: u32,
+    pub reps: u32,
+    pub load: u32,
+    /// Seconds of pause after each set.
+    pub rest: u32,
+    /// Exercises taking turns in this place (this one among them).
+    pub variants: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Workout {
+    pub name: String,
+    /// The exercises of a block are done in turns (superset), one block after the other.
+    pub blocks: Vec<Vec<Slot>>,
+}
+
+/// `count` plates of `size` grams.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Plates {
+    pub size: u32,
+    pub count: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Plan {
+    pub warmup: Vec<String>,
+    /// Done in turns, one per session.
+    pub workouts: Vec<Workout>,
+    pub plates: Vec<Plates>,
+    /// Sessions of a workout before proposing the next variant of an exercise.
+    pub rotate_after: u32,
+}
+
+/// One set of a session: what was planned and what was done.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SetRecord {
+    pub exercise: String,
+    /// A warm-up set: not counted by the progression.
+    pub ramp: bool,
+    pub target_reps: u32,
+    pub target_load: u32,
+    pub load: u32,
+    /// `None`: not done (skipped, or the session ended before).
+    pub reps: Option<u32>,
+    /// Seconds of pause after it.
+    pub rest: u32,
+}
+
+/// How an exercise felt, from the repetitions left in reserve.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Rating {
+    /// 3 or more left.
+    Easy,
+    /// 1-2 left.
+    Right,
+    /// None left.
+    Hard,
+}
+
+impl Rating {
+    pub const ALL: [Rating; 3] = [Rating::Easy, Rating::Right, Rating::Hard];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Rating::Easy => "Facile",
+            Rating::Right => "Giusto",
+            Rating::Hard => "Al limite",
+        }
+    }
+
+    /// Repetitions that were left.
+    pub fn reserve(self) -> &'static str {
+        match self {
+            Rating::Easy => "3 o più in più",
+            Rating::Right => "1–2 in più",
+            Rating::Hard => "nessuna in più",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Feel {
+    pub exercise: String,
+    pub rating: Rating,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Session {
+    /// Made on the phone, so that sending it twice saves it once.
+    pub id: String,
+    /// Who did it.
+    #[serde(default)]
+    pub profile: i64,
+    pub workout: String,
+    /// Unix time, seconds.
+    pub started_at: i64,
+    pub ended_at: i64,
+    /// Lighter than the routine after a long break: ignored by the progression.
+    pub light: bool,
+    pub sets: Vec<SetRecord>,
+    /// How the exercises felt, for those rated.
+    #[serde(default)]
+    pub feel: Vec<Feel>,
+}
+
+/// A person training, with their own routine and sessions.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Profile {
+    pub id: i64,
+    pub name: String,
+}
+
+/// What one person sees: everybody's names, their routine and sessions.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Data {
+    pub profiles: Vec<Profile>,
+    /// The person, 0 if none chosen yet (or no longer there).
+    pub profile: i64,
+    pub plan: Plan,
+    /// Newest first.
+    pub sessions: Vec<Session>,
+}
+
+impl Slot {
+    fn new(exercise: &str, sets: u32, reps: u32, load: u32, rest: u32, variants: &[&str]) -> Slot {
+        Slot {
+            exercise: exercise.into(),
+            sets,
+            reps,
+            load: load * KG,
+            rest,
+            variants: variants.iter().map(|v| v.to_string()).collect(),
+        }
+    }
+
+    pub fn info(&self) -> &'static Info {
+        info(&self.exercise)
+    }
+}
+
+impl Plan {
+    /// The routine the app starts from: two full-body workouts taking turns.
+    pub fn initial() -> Plan {
+        let a = Workout {
+            name: "A".into(),
+            blocks: vec![
+                vec![Slot::new("squat", 3, 5, 25, 150, &[])],
+                vec![Slot::new("bench", 3, 5, 20, 90, &[]), Slot::new("row", 3, 8, 15, 90, &[])],
+                vec![Slot::new("bicep", 3, 10, 10, 75, &["bicep", "db_curl", "hammer"])],
+            ],
+        };
+        let b = Workout {
+            name: "B".into(),
+            blocks: vec![
+                vec![Slot::new("deadlift", 2, 5, 25, 180, &[])],
+                vec![Slot::new("military", 3, 8, 11, 90, &[]), Slot::new("negative", 3, 3, 0, 90, &[])],
+                vec![Slot::new("lunge", 3, 10, 10, 75, &["lunge", "rdl", "split"]), Slot::new("inv_row", 2, 8, 0, 75, &[])],
+            ],
+        };
+        Plan {
+            warmup: vec!["100 Jumping jack".into(), "15 Squat senza pesi".into()],
+            workouts: vec![a, b],
+            plates: [(10, 2), (5, 5), (2, 4), (1, 4)]
+                .map(|(size, count)| Plates { size: size * KG, count })
+                .to_vec(),
+            rotate_after: 6,
+        }
+    }
+
+    /// The routine called `template` (see [`TEMPLATES`]).
+    pub fn template(template: &str) -> Plan {
+        match template {
+            "principiante" => Plan::beginner(),
+            "ragazzi" => Plan::youth(),
+            _ => Plan::initial(),
+        }
+    }
+
+    /// The same workouts, almost with the empty bar.
+    fn beginner() -> Plan {
+        let mut plan = Plan::initial();
+        for slot in plan.workouts.iter_mut().flat_map(|w| w.blocks.iter_mut().flatten()) {
+            slot.load = KG * match slot.exercise.as_str() {
+                "squat" | "bench" | "row" => 5,
+                "deadlift" => 10,
+                "bicep" | "military" => 2,
+                "lunge" => 4,
+                _ => 0,
+            };
+        }
+        plan
+    }
+
+    /// For a young beginner: technique, dumbbells and bodyweight, 8-12 repetitions.
+    fn youth() -> Plan {
+        let a = Workout {
+            name: "A".into(),
+            blocks: vec![
+                vec![Slot::new("goblet", 3, 10, 6, 90, &[])],
+                vec![Slot::new("pushup", 3, 6, 0, 60, &[]), Slot::new("inv_row", 3, 8, 0, 60, &[])],
+                vec![Slot::new("lunge", 2, 8, 2, 60, &[])],
+            ],
+        };
+        let b = Workout {
+            name: "B".into(),
+            blocks: vec![
+                vec![Slot::new("db_rdl", 3, 10, 6, 90, &[])],
+                vec![Slot::new("db_bench", 3, 10, 4, 60, &[]), Slot::new("negative", 2, 3, 0, 60, &[])],
+                vec![Slot::new("split", 2, 8, 2, 60, &[])],
+            ],
+        };
+        Plan { workouts: vec![a, b], ..Plan::initial() }
+    }
+
+    /// The sets of a new session of `workout`, none done yet: the warm-up of each
+    /// exercise of a block, then its sets in turns.
+    pub fn records(&self, workout: usize) -> Vec<SetRecord> {
+        let mut out = Vec::new();
+        for block in &self.workouts[workout].blocks {
+            for slot in block {
+                let info = slot.info();
+                for &(reps, percent) in info.ramp {
+                    let load = ramp_load(&self.plates, info, slot.load, percent);
+                    out.push(record(slot, reps, load, true, RAMP_REST));
+                }
+            }
+            let most = block.iter().map(|s| s.sets).max().unwrap_or(0);
+            for i in 0..most {
+                for slot in block.iter().filter(|s| i < s.sets) {
+                    out.push(record(slot, slot.reps, slot.load, false, slot.rest));
+                }
+            }
+        }
+        if let Some(last) = out.last_mut() {
+            last.rest = 0;
+        }
+        out
+    }
+
+    /// The workout of the next session: the one after the last done.
+    pub fn next_workout(&self, sessions: &[Session]) -> usize {
+        let last = sessions.first().and_then(|s| self.workouts.iter().position(|w| w.name == s.workout));
+        last.map_or(0, |i| (i + 1) % self.workouts.len())
+    }
+
+    /// The routine for the first session after a long break.
+    pub fn light(&self) -> Plan {
+        let mut plan = self.clone();
+        let plates = plan.plates.clone();
+        for slot in plan.workouts.iter_mut().flat_map(|w| w.blocks.iter_mut().flatten()) {
+            lighten(slot, &plates);
+        }
+        plan
+    }
+}
+
+fn record(slot: &Slot, reps: u32, load: u32, ramp: bool, rest: u32) -> SetRecord {
+    SetRecord {
+        exercise: slot.exercise.clone(),
+        ramp,
+        target_reps: reps,
+        target_load: load,
+        load,
+        reps: None,
+        rest,
+    }
+}
+
+/// Load of a warm-up set: `percent` of the weight of the sets, rounded down.
+fn ramp_load(plates: &[Plates], info: &Info, load: u32, percent: u32) -> u32 {
+    let Equipment::Bar(bar) = info.equipment else { return load * percent / 100 };
+    let total = info.total(load) * percent / 100;
+    let side = total.saturating_sub(bar) / 2;
+    *loadable(plates).range(..=side).next_back().unwrap_or(&0)
+}
+
+/// Estimated minutes of a session.
+pub fn minutes(sets: &[SetRecord]) -> u32 {
+    let set = |s: &SetRecord| if info(&s.exercise).per_leg { 2 * SET_TIME } else { SET_TIME } + s.rest;
+    (WARMUP_TIME + sets.iter().map(set).sum::<u32>()).div_ceil(60)
+}
+
+impl Session {
+    /// Kilos moved: weight by repetitions, in grams.
+    pub fn volume(&self) -> u64 {
+        let set = |s: &SetRecord| {
+            let info = info(&s.exercise);
+            let reps = s.reps.unwrap_or(0) * if info.per_leg { 2 } else { 1 };
+            u64::from(info.total(s.load)) * u64::from(reps)
+        };
+        self.sets.iter().map(set).sum()
+    }
+
+    /// The exercises done, in order.
+    pub fn exercises(&self) -> Vec<&str> {
+        let mut seen: Vec<&str> = Vec::new();
+        for s in &self.sets {
+            if !seen.contains(&s.exercise.as_str()) {
+                seen.push(&s.exercise);
+            }
+        }
+        seen
+    }
+
+    /// What shows the progress of an exercise: the heaviest weight lifted (kilos),
+    /// or for the body alone the repetitions of the sets.
+    pub fn best(&self, exercise: &str) -> Option<f64> {
+        let info = info(exercise);
+        let done = || self.sets.iter().filter(|s| s.exercise == exercise && s.reps > Some(0));
+        done().next()?;
+        Some(match info.equipment {
+            Equipment::Body => done().filter(|s| !s.ramp).map(|s| f64::from(s.reps.unwrap_or(0))).sum(),
+            Equipment::Bar(_) => f64::from(done().map(|s| info.total(s.load)).max()?) / f64::from(KG),
+            Equipment::Dumbbells | Equipment::Dumbbell => f64::from(done().map(|s| s.load).max()?) / f64::from(KG),
+        })
+    }
+
+    fn work<'a>(&'a self, exercise: &'a str) -> impl Iterator<Item = &'a SetRecord> {
+        self.sets.iter().filter(move |s| s.exercise == exercise && !s.ramp)
+    }
+
+    pub fn rating(&self, exercise: &str) -> Option<Rating> {
+        self.feel.iter().find(|f| f.exercise == exercise).map(|f| f.rating)
+    }
+
+    fn outcome(&self, exercise: &str) -> Outcome {
+        if self.work(exercise).any(|s| s.reps.is_some_and(|r| r < s.target_reps || s.load < s.target_load)) {
+            Outcome::Failed
+        } else if self.work(exercise).all(|s| s.reps.is_some()) {
+            match self.rating(exercise) {
+                Some(Rating::Easy) => Outcome::Easy,
+                Some(Rating::Hard) => Outcome::Hard,
+                _ => Outcome::Done,
+            }
+        } else {
+            Outcome::Partial
+        }
+    }
+
+    /// Whether this session followed what the plan asks now for the exercise.
+    fn follows(&self, plan: &Plan, workout: usize, exercise: &str) -> bool {
+        let planned = plan.records(workout);
+        let planned = planned.iter().filter(|s| s.exercise == exercise && !s.ramp);
+        self.workout == plan.workouts[workout].name
+            && self
+                .work(exercise)
+                .map(|s| (s.target_reps, s.target_load))
+                .eq(planned.map(|s| (s.target_reps, s.target_load)))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Plates
+
+/// Every weight that can be put on each side, with the plates available.
+pub fn loadable(plates: &[Plates]) -> BTreeSet<u32> {
+    let mut all = BTreeSet::from([0]);
+    for p in plates {
+        for _ in 0..p.count / 2 {
+            all.extend(all.clone().into_iter().map(|w| w + p.size));
+        }
+    }
+    all
+}
+
+/// Plates for one side adding up to `side`, biggest first; `None` if impossible.
+pub fn load(plates: &[Plates], side: u32) -> Option<Vec<u32>> {
+    fn fill(sizes: &[(u32, u32)], left: u32, on: &mut Vec<u32>) -> bool {
+        if left == 0 {
+            return true;
+        }
+        let Some((&(size, pairs), rest)) = sizes.split_first() else { return false };
+        for n in (0..=pairs.min(left / size)).rev() {
+            let len = on.len();
+            on.extend(std::iter::repeat_n(size, n as usize));
+            if fill(rest, left - n * size, on) {
+                return true;
+            }
+            on.truncate(len);
+        }
+        false
+    }
+    let mut sizes: Vec<_> = plates.iter().map(|p| (p.size, p.count / 2)).collect();
+    sizes.sort_unstable_by(|a, b| b.cmp(a));
+    let mut on = Vec::new();
+    fill(&sizes, side, &mut on).then_some(on)
+}
+
+/// The next load up (or down): what the plates allow on a barbell, a kilo otherwise.
+pub fn step_load(plates: &[Plates], exercise: &str, load: u32, up: bool) -> u32 {
+    match info(exercise).equipment {
+        Equipment::Bar(_) => {
+            let all = loadable(plates);
+            let next = if up { all.range(load + 1..).next() } else { all.range(..load).next_back() };
+            *next.unwrap_or(&load)
+        }
+        Equipment::Dumbbells | Equipment::Dumbbell if up => load + KG,
+        Equipment::Dumbbells | Equipment::Dumbbell => load.saturating_sub(KG).max(KG),
+        Equipment::Body if up => load + KG,
+        Equipment::Body => load.saturating_sub(KG),
+    }
+}
+
+/// The biggest single pair of plates that, bought, makes `side` loadable.
+fn pair_to_buy(plates: &[Plates], side: u32) -> Option<u32> {
+    PLATE_SIZES.into_iter().find(|&size| load(&with_pair(plates, size), side).is_some())
+}
+
+fn with_pair(plates: &[Plates], size: u32) -> Vec<Plates> {
+    let mut plates = plates.to_vec();
+    match plates.iter_mut().find(|p| p.size == size) {
+        Some(p) => p.count += 2,
+        None => plates.push(Plates { size, count: 2 }),
+    }
+    plates
+}
+
+/// "26", "10,5"
+pub fn kg(grams: u32) -> String {
+    let text = format!("{}.{:03}", grams / KG, grams % KG);
+    text.trim_end_matches('0').trim_end_matches('.').replace('.', ",")
+}
+
+/// "7:30"
+pub fn clock(seconds: i64) -> String {
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+// ---------------------------------------------------------------------------
+// Progression
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Outcome {
+    Done,
+    /// Done, with repetitions to spare.
+    Easy,
+    /// Done, at the limit.
+    Hard,
+    Failed,
+    /// Some sets not done but none missed: says nothing about the strength.
+    Partial,
+}
+
+/// A proposed change: `plan` is the routine if accepted.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Suggestion {
+    /// Tells it apart, also to remember it was refused: "A:squat".
+    pub key: String,
+    /// "Squat · seduta A"
+    pub title: String,
+    pub change: String,
+    pub reason: String,
+    /// Size of the pair of plates to buy first (already counted in `plan`).
+    pub buy: Option<u32>,
+    pub plan: Plan,
+}
+
+/// What the last sessions with the current plan say (newest first): `Easy` for one
+/// easy session, `Done` for completed ones, `Failed` for missed ones, with how many.
+fn streak(plan: &Plan, workout: usize, sessions: &[Session], exercise: &str) -> Option<(Outcome, usize)> {
+    let outcomes: Vec<_> = sessions
+        .iter()
+        .filter(|s| !s.light && s.workout == plan.workouts[workout].name)
+        .take_while(|s| s.follows(plan, workout, exercise))
+        .map(|s| s.outcome(exercise))
+        .filter(|&o| o != Outcome::Partial)
+        .collect();
+    let completed = |o: &&Outcome| matches!(o, Outcome::Done | Outcome::Easy);
+    match outcomes.first()? {
+        Outcome::Hard => None,
+        Outcome::Easy => Some((Outcome::Easy, 1)),
+        Outcome::Done => Some((Outcome::Done, outcomes.iter().take_while(completed).count())),
+        _ => Some((Outcome::Failed, outcomes.iter().take_while(|&&o| o == Outcome::Failed).count())),
+    }
+}
+
+/// About 10% less (one repetition less for the body alone), back to the fewest repetitions.
+fn lighten(slot: &mut Slot, plates: &[Plates]) {
+    let info = slot.info();
+    match info.equipment {
+        Equipment::Bar(_) => {
+            let target = slot.load.saturating_sub(info.total(slot.load) / 20);
+            slot.load = loadable(plates)
+                .into_iter()
+                .filter(|&w| w < slot.load)
+                .min_by_key(|w| w.abs_diff(target))
+                .unwrap_or(slot.load);
+        }
+        Equipment::Dumbbells | Equipment::Dumbbell => {
+            let less = (slot.load - slot.load / 10) / KG * KG;
+            slot.load = if less < slot.load { less } else { slot.load - KG }.max(KG);
+        }
+        Equipment::Body if slot.load > 0 => slot.load = slot.load.saturating_sub(2 * KG),
+        Equipment::Body => {
+            slot.reps = slot.reps.saturating_sub(1).max(1);
+            return;
+        }
+    }
+    slot.reps = slot.reps.min(info.reps.0);
+}
+
+/// More repetitions up to the most, then more weight and back to the fewest.
+/// Returns the pair of plates to buy, if needed.
+fn heavier(slot: &mut Slot, plates: &mut Vec<Plates>) -> Option<u32> {
+    let info = slot.info();
+    if slot.reps < info.reps.1 {
+        slot.reps += 1;
+        return None;
+    }
+    if let Some(then) = info.then {
+        let then = self::info(then);
+        *slot = Slot { exercise: then.id.into(), reps: then.reps.0, load: then.start, ..slot.clone() };
+        return None;
+    }
+    if info.equipment == Equipment::Body && !info.weighted {
+        return None;
+    }
+    slot.reps = info.reps.0;
+    let mut buy = None;
+    slot.load = match info.equipment {
+        Equipment::Bar(_) => {
+            // strength: 1 kg per side; the others: the smallest step the plates allow
+            let least = if info.is_strength() { KG } else { 1 };
+            let next = loadable(plates).range(slot.load + least..=slot.load + 2 * KG).next().copied();
+            next.unwrap_or_else(|| {
+                let target = slot.load + KG;
+                if let Some(size) = pair_to_buy(plates, target) {
+                    *plates = with_pair(plates, size);
+                    buy = Some(size);
+                }
+                target
+            })
+        }
+        Equipment::Dumbbells | Equipment::Dumbbell => slot.load + KG,
+        Equipment::Body => slot.load + 2 * KG,
+    };
+    buy
+}
+
+/// Sessions of the workout with the exercise.
+fn sessions_with(plan: &Plan, workout: usize, sessions: &[Session], exercise: &str) -> usize {
+    let name = &plan.workouts[workout].name;
+    let with = |s: &&Session| !s.light && s.workout == *name && s.sets.iter().any(|r| r.exercise == exercise);
+    sessions.iter().filter(with).count()
+}
+
+/// A bigger step: about 5 kg more on a barbell, 2 kg on dumbbells, 2 repetitions on
+/// the body. False if not possible (no plates for it, most repetitions already).
+fn jump(slot: &mut Slot, plates: &[Plates]) -> bool {
+    let info = slot.info();
+    let before = slot.clone();
+    match info.equipment {
+        Equipment::Bar(_) => {
+            if let Some(&next) = loadable(plates).range(slot.load + 2 * KG + 500..).next() {
+                slot.load = next;
+            }
+        }
+        Equipment::Dumbbells | Equipment::Dumbbell => slot.load += 2 * KG,
+        Equipment::Body => slot.reps = (slot.reps + 2).min(info.reps.1),
+    }
+    *slot != before
+}
+
+fn describe(info: &Info, sets: u32, reps: u32, load: u32) -> String {
+    format!("{sets}×{} {}", info.reps_text(reps), info.weight(load))
+}
+
+/// Changes to propose now, at most one per exercise of each workout. `declined`:
+/// keys already refused since the last session.
+pub fn suggestions(plan: &Plan, sessions: &[Session], declined: &[String]) -> Vec<Suggestion> {
+    let mut found = Vec::new();
+    for (w, workout) in plan.workouts.iter().enumerate() {
+        for (b, block) in workout.blocks.iter().enumerate() {
+            for (i, slot) in block.iter().enumerate() {
+                let key = format!("{}:{}", workout.name, slot.exercise);
+                if declined.contains(&key) {
+                    continue;
+                }
+                let title = format!("{} · seduta {}", slot.info().name, workout.name);
+                let change = rotate(plan, w, sessions, slot)
+                    .or_else(|| progress(plan, w, sessions, slot));
+                if let Some((new_slot, buy, plates, reason)) = change {
+                    let old = slot.info();
+                    let new = new_slot.info();
+                    let mut plan = plan.clone();
+                    plan.plates = plates;
+                    let change = if old.id == new.id {
+                        format!(
+                            "{} → {}",
+                            describe(old, slot.sets, slot.reps, slot.load),
+                            describe(new, new_slot.sets, new_slot.reps, new_slot.load)
+                        )
+                    } else {
+                        format!("{} → {} {}", old.name, new.name, describe(new, new_slot.sets, new_slot.reps, new_slot.load))
+                    };
+                    plan.workouts[w].blocks[b][i] = new_slot;
+                    found.push(Suggestion { key, title, change, reason, buy, plan });
+                }
+            }
+        }
+    }
+    found
+}
+
+type Change = (Slot, Option<u32>, Vec<Plates>, String);
+
+/// The next variant, after `rotate_after` sessions of the workout with this one.
+fn rotate(plan: &Plan, workout: usize, sessions: &[Session], slot: &Slot) -> Option<Change> {
+    let at = slot.variants.iter().position(|v| *v == slot.exercise)?;
+    let next = &slot.variants[(at + 1) % slot.variants.len()];
+    if *next == slot.exercise {
+        return None;
+    }
+    let done = sessions
+        .iter()
+        .filter(|s| s.workout == plan.workouts[workout].name)
+        .take_while(|s| s.sets.iter().any(|r| r.exercise == slot.exercise))
+        .count();
+    if done < plan.rotate_after as usize {
+        return None;
+    }
+    let info = info(next);
+    let new = Slot { exercise: next.clone(), reps: info.reps.0, load: info.start, ..slot.clone() };
+    let reason = format!("Fatto per {done} sedute: cambiare ogni tanto stimola i muscoli in modo diverso.");
+    Some((new, None, plan.plates.clone(), reason))
+}
+
+fn progress(plan: &Plan, workout: usize, sessions: &[Session], slot: &Slot) -> Option<Change> {
+    let (outcome, count) = streak(plan, workout, sessions, &slot.exercise)?;
+    if count < STREAK && outcome != Outcome::Easy {
+        return None;
+    }
+    let mut new = slot.clone();
+    let mut plates = plan.plates.clone();
+    let mut buy = None;
+    let reason = match outcome {
+        Outcome::Failed => {
+            lighten(&mut new, &plates);
+            format!("Non completato per {count} sedute di fila: scarica un po' e poi risali.")
+        }
+        Outcome::Easy if sessions_with(plan, workout, sessions, &slot.exercise) <= CALIBRATION && jump(&mut new, &plates) => {
+            "Era facile, e sei ancora all'inizio: salto più grande per trovare in fretta il peso giusto.".to_string()
+        }
+        Outcome::Easy => {
+            buy = heavier(&mut new, &mut plates);
+            "L'ultima volta era facile.".to_string()
+        }
+        _ => {
+            buy = heavier(&mut new, &mut plates);
+            format!("Completato per {count} sedute di fila.")
+        }
+    };
+    if new.exercise != slot.exercise {
+        let reason = format!("Ormai le padroneggi: è il momento delle {}.", new.info().name);
+        return Some((new, None, plates, reason));
+    }
+    (new != *slot).then_some((new, buy, plates, reason))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A session of `workout` following `plan`, everything done, then changed by `edit`.
+    fn session(plan: &Plan, workout: usize, edit: impl Fn(&mut SetRecord)) -> Session {
+        let mut sets = plan.records(workout);
+        for s in &mut sets {
+            s.reps = Some(s.target_reps);
+            edit(s);
+        }
+        let workout = plan.workouts[workout].name.clone();
+        Session { id: "x".into(), profile: 1, workout, started_at: 0, ended_at: 60, light: false, sets, feel: vec![] }
+    }
+
+    fn find<'a>(all: &'a [Suggestion], key: &str) -> Option<&'a Suggestion> {
+        all.iter().find(|s| s.key == key)
+    }
+
+    fn slot<'a>(plan: &'a Plan, workout: usize, exercise: &str) -> &'a Slot {
+        plan.workouts[workout].blocks.iter().flatten().find(|s| s.exercise == exercise).unwrap()
+    }
+
+    #[test]
+    fn plates() {
+        let plan = Plan::initial();
+        // five 5 kg plates: only two pairs
+        assert_eq!(loadable(&plan.plates).last(), Some(&(26 * KG)));
+        assert!((0..=26).all(|w| load(&plan.plates, w * KG).is_some()));
+        assert_eq!(load(&plan.plates, 25 * KG).unwrap(), [10, 5, 5, 2, 2, 1].map(|w| w * KG));
+        assert_eq!(load(&plan.plates, 27 * KG), None);
+        // greedy would take the 5 and fail
+        let odd = [Plates { size: 5 * KG, count: 2 }, Plates { size: 2 * KG, count: 6 }];
+        assert_eq!(load(&odd, 6 * KG).unwrap(), [2 * KG; 3]);
+    }
+
+    #[test]
+    fn every_exercise_is_known() {
+        for slot in Plan::initial().workouts.iter().flat_map(|w| w.blocks.iter().flatten()) {
+            assert_ne!(slot.info(), &UNKNOWN);
+            slot.variants.iter().for_each(|v| assert_ne!(info(v), &UNKNOWN));
+        }
+    }
+
+    #[test]
+    fn sessions_of_the_routine() {
+        let plan = Plan::initial();
+        let a = plan.records(0);
+        let order: Vec<_> = a.iter().map(|s| (s.exercise.as_str(), s.ramp)).collect();
+        assert_eq!(&order[..5], [("squat", true), ("squat", true), ("squat", false), ("squat", false), ("squat", false)]);
+        // bench warm-up, then bench and row in turns
+        let ex: Vec<_> = a[5..12].iter().map(|s| s.exercise.as_str()).collect();
+        assert_eq!(ex, ["bench", "bench", "row", "bench", "row", "bench", "row"]);
+        // squat warm-up: 50% and 75% of 58 kg
+        assert_eq!((a[0].target_load, a[1].target_load), (10 * KG, 17 * KG));
+        assert_eq!(a.last().unwrap().rest, 0);
+        // both fit in 45 minutes
+        assert!((35..=45).contains(&minutes(&a)), "A: {} min", minutes(&a));
+        let b = plan.records(1);
+        assert!((35..=45).contains(&minutes(&b)), "B: {} min", minutes(&b));
+    }
+
+    #[test]
+    fn workouts_take_turns() {
+        let plan = Plan::initial();
+        assert_eq!(plan.next_workout(&[]), 0);
+        assert_eq!(plan.next_workout(&[session(&plan, 0, |_| ())]), 1);
+        assert_eq!(plan.next_workout(&[session(&plan, 1, |_| ())]), 0);
+    }
+
+    #[test]
+    fn progress_needs_two_sessions_of_the_same_workout() {
+        let plan = Plan::initial();
+        let (a, b) = (session(&plan, 0, |_| ()), session(&plan, 1, |_| ()));
+        assert!(suggestions(&plan, &[a.clone(), b.clone()], &[]).is_empty());
+        let all = suggestions(&plan, &[b.clone(), a.clone(), b, a.clone()], &[]);
+        assert_eq!(find(&all, "A:squat").unwrap().change, "3×5 58 kg → 3×5 60 kg");
+        assert_eq!(find(&all, "A:row").unwrap().change, "3×8 38 kg → 3×9 38 kg");
+        assert_eq!(find(&all, "B:negative").unwrap().change, "3×3 corpo libero → 3×4 corpo libero");
+        assert_eq!(find(&all, "B:inv_row").unwrap().change, "2×8 corpo libero → 2×9 corpo libero");
+        assert_eq!(find(&all, "B:lunge").unwrap().change, "3×10 per gamba manubri da 10 kg → 3×11 per gamba manubri da 10 kg");
+        assert_eq!(all.len(), 9);
+        // accepted, it starts over
+        let new = find(&all, "A:squat").unwrap().plan.clone();
+        assert!(find(&suggestions(&new, &[a.clone(), a], &[]), "A:squat").is_none());
+    }
+
+    #[test]
+    fn reps_then_weight() {
+        let mut plan = Plan::initial();
+        plan.workouts[0].blocks[2][0].reps = 12;
+        plan.workouts[1].blocks[1][1].reps = 5;
+        plan.workouts[1].blocks[2][1].reps = 12;
+        let a = session(&plan, 0, |_| ());
+        let all = suggestions(&plan, &[a.clone(), a.clone()], &[]);
+        assert_eq!(find(&all, "A:bicep").unwrap().change, "3×12 26 kg → 3×10 28 kg");
+        let b = session(&plan, 1, |_| ());
+        let all = suggestions(&plan, &[b.clone(), b], &[]);
+        let negative = find(&all, "B:negative").unwrap();
+        assert_eq!(negative.change, "Trazioni negative → Trazioni 3×3 corpo libero");
+        // the inverted row can only get harder by lowering the bar
+        assert!(find(&all, "B:inv_row").is_none());
+        let mut pullups = negative.plan.clone();
+        pullups.workouts[1].blocks[1][1].reps = 8;
+        let b = session(&pullups, 1, |_| ());
+        let all = suggestions(&pullups, &[b.clone(), b], &[]);
+        assert_eq!(find(&all, "B:pullup").unwrap().change, "3×8 corpo libero → 3×3 +2 kg");
+        // with half-kilo plates the step is smaller
+        plan.plates.push(Plates { size: 500, count: 2 });
+        let all = suggestions(&plan, &[a.clone(), a], &[]);
+        assert_eq!(find(&all, "A:bicep").unwrap().change, "3×12 26 kg → 3×10 27 kg");
+        assert_eq!(find(&all, "A:squat").unwrap().change, "3×5 58 kg → 3×5 60 kg");
+    }
+
+    #[test]
+    fn plates_to_buy() {
+        let mut plan = Plan::initial();
+        plan.workouts[0].blocks[0][0].load = 26 * KG;
+        let a = session(&plan, 0, |_| ());
+        let all = suggestions(&plan, &[a.clone(), a], &[]);
+        let squat = find(&all, "A:squat").unwrap();
+        assert_eq!(squat.buy, Some(10 * KG));
+        assert!(load(&squat.plan.plates, 27 * KG).is_some());
+    }
+
+    #[test]
+    fn failures_and_partial_sessions() {
+        let plan = Plan::initial();
+        let failed = session(&plan, 0, |s| if s.exercise == "bench" && !s.ramp { s.reps = Some(3) });
+        let skipped = session(&plan, 0, |s| if s.exercise != "squat" { s.reps = None });
+        let ok = session(&plan, 0, |_| ());
+        // a partial session neither counts nor breaks the streak
+        let all = suggestions(&plan, &[failed.clone(), skipped.clone(), failed.clone()], &[]);
+        assert_eq!(find(&all, "A:bench").unwrap().change, "3×5 48 kg → 3×5 44 kg");
+        assert!(find(&all, "A:squat").is_some());
+        assert!(find(&suggestions(&plan, &[ok.clone(), failed], &[]), "A:bench").is_none());
+        // a skipped warm-up changes nothing
+        let no_ramp = session(&plan, 0, |s| if s.ramp { s.reps = None });
+        assert!(find(&suggestions(&plan, &[no_ramp, ok], &[]), "A:squat").is_some());
+    }
+
+    #[test]
+    fn how_it_felt() {
+        let mut plan = Plan::initial();
+        plan.workouts[0].blocks[0][0].load = 15 * KG;
+        let rate = |rating| {
+            let mut s = session(&plan, 0, |_| ());
+            s.feel = vec![Feel { exercise: "squat".into(), rating }];
+            s
+        };
+        let squat = |sessions: &[Session]| {
+            find(&suggestions(&plan, sessions, &[]), "A:squat").map(|s| s.reason.clone())
+        };
+        // easy: one session is enough; at the beginning, a bigger step
+        assert!(squat(&[rate(Rating::Easy)]).unwrap().starts_with("Era facile, e sei ancora all'inizio"));
+        let easy = find(&suggestions(&plan, &[rate(Rating::Easy)], &[]), "A:squat").unwrap().change.clone();
+        assert_eq!(easy, "3×5 38 kg → 3×5 44 kg");
+        let later = [rate(Rating::Easy), rate(Rating::Right), rate(Rating::Right), rate(Rating::Right)];
+        assert_eq!(squat(&later).unwrap(), "L'ultima volta era facile.");
+        assert!(squat(&[rate(Rating::Right)]).is_none());
+        assert!(squat(&[rate(Rating::Right), rate(Rating::Easy)]).is_some());
+        // at the limit: stay there, even after completed sessions
+        assert!(squat(&[rate(Rating::Hard), rate(Rating::Right), rate(Rating::Right)]).is_none());
+        assert!(squat(&[rate(Rating::Right), rate(Rating::Hard)]).is_none());
+        // a missed set counts as missed, whatever the rating
+        let mut failed = rate(Rating::Easy);
+        failed.sets.iter_mut().filter(|s| s.exercise == "squat" && !s.ramp).for_each(|s| s.reps = Some(4));
+        assert!(squat(&[failed.clone(), failed]).unwrap().starts_with("Non completato"));
+    }
+
+    #[test]
+    fn templates() {
+        for (id, _, _) in TEMPLATES {
+            let plan = Plan::template(id);
+            for w in 0..plan.workouts.len() {
+                let m = minutes(&plan.records(w));
+                assert!((25..=45).contains(&m), "{id} {w}: {m} min");
+            }
+            for slot in plan.workouts.iter().flat_map(|w| w.blocks.iter().flatten()) {
+                assert_ne!(slot.info(), &UNKNOWN, "{id}: {}", slot.exercise);
+                // what the plates allow
+                if let Equipment::Bar(_) = slot.info().equipment {
+                    assert!(load(&plan.plates, slot.load).is_some());
+                }
+            }
+        }
+        let beginner = Plan::template("principiante");
+        assert_eq!(slot(&beginner, 0, "squat").load, 5 * KG);
+        assert_eq!(beginner.records(0)[0].target_load, 0, "warm-up with the empty bar");
+        let young = Plan::template("ragazzi");
+        // no barbell, no fixed heavy sets of 5
+        for s in young.workouts.iter().flat_map(|w| w.blocks.iter().flatten()) {
+            assert!(!matches!(s.info().equipment, Equipment::Bar(_)) && !s.info().is_strength(), "{}", s.exercise);
+        }
+        assert_eq!(info("goblet").weight(6 * KG), "manubrio da 6 kg");
+        assert_eq!(info("goblet").total(6 * KG), 6 * KG);
+    }
+
+    #[test]
+    fn variants_take_turns() {
+        let plan = Plan::initial();
+        let a = session(&plan, 0, |_| ());
+        let b = session(&plan, 1, |_| ());
+        let six: Vec<_> = (0..6).flat_map(|_| [b.clone(), a.clone()]).collect();
+        let all = suggestions(&plan, &six, &[]);
+        let curl = find(&all, "A:bicep").unwrap();
+        assert_eq!(curl.change, "Bicep → Curl manubri 3×10 manubri da 10 kg");
+        assert_eq!(slot(&curl.plan, 0, "db_curl").sets, 3);
+        assert_eq!(find(&all, "B:lunge").unwrap().change, "Affondi → Stacco rumeno 3×8 48 kg");
+        assert!(find(&suggestions(&plan, &six[..10], &[]), "A:bicep").unwrap().change.contains("3×11"));
+        // refused, it waits for the next session
+        assert!(find(&suggestions(&plan, &six, &["A:bicep".into()]), "A:bicep").is_none());
+    }
+
+    #[test]
+    fn light_session() {
+        let plan = Plan::initial();
+        let light = plan.light();
+        assert_eq!(slot(&light, 0, "squat").load, 22 * KG);
+        assert_eq!(slot(&light, 1, "lunge").load, 9 * KG);
+        assert_eq!(slot(&light, 1, "negative").reps, 2);
+        let ok = session(&plan, 0, |_| ());
+        let mut easy = session(&light, 0, |_| ());
+        easy.light = true;
+        assert!(find(&suggestions(&plan, &[ok.clone(), easy, ok], &[]), "A:squat").is_some());
+    }
+
+    #[test]
+    fn numbers() {
+        let plan = Plan::initial();
+        // squat only: warm-up 5×28 and 3×42, then 3×5×58
+        let squat = session(&plan, 0, |s| if s.exercise != "squat" { s.reps = None });
+        assert_eq!(squat.volume(), (5 * 28 + 3 * 42 + 15 * 58) * 1000);
+        assert_eq!(kg(58 * KG), "58");
+        assert_eq!(kg(10_500), "10,5");
+        assert_eq!(clock(450), "7:30");
+    }
+}

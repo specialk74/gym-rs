@@ -2,5 +2,68 @@
 name = "gym-rs"
 version = "0.1.0"
 edition = "2024"
+description = "Gym - allenamenti con i pesi (Leptos full-stack)"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "gym-rs"
+path = "src/main.rs"
+required-features = ["ssr"]
 
 [dependencies]
+leptos = "0.8.23"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+
+# hydrate (browser / WASM)
+console_error_panic_hook = { version = "0.1.7", optional = true }
+wasm-bindgen = { version = "0.2.130", optional = true }
+
+# ssr (server)
+any_spawner = { version = "0.3.0", features = ["tokio"], optional = true }
+anyhow = { version = "1.0.105", optional = true }
+axum = { version = "0.8.9", optional = true }
+clap = { version = "4.6.10", features = ["derive"], optional = true }
+leptos_axum = { version = "0.8.10", optional = true }
+rusqlite = { version = "0.44.0", features = ["bundled"], optional = true }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net"], optional = true }
+tower-http = { version = "0.6.11", features = ["fs"], optional = true }
+
+[features]
+hydrate = ["leptos/hydrate", "dep:console_error_panic_hook", "dep:wasm-bindgen"]
+ssr = [
+    "leptos/ssr",
+    "dep:any_spawner",
+    "dep:anyhow",
+    "dep:axum",
+    "dep:clap",
+    "dep:leptos_axum",
+    "dep:rusqlite",
+    "dep:tokio",
+    "dep:tower-http",
+]
+
+# Small WASM bundle for the browser.
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+
+[package.metadata.leptos]
+output-name = "gym"
+bin-target = "gym-rs"
+site-root = "target/site"
+site-pkg-dir = "pkg"
+assets-dir = "public"
+style-file = "style/main.css"
+site-addr = "0.0.0.0:9085"
+reload-port = 9086
+bin-features = ["ssr"]
+bin-default-features = false
+lib-features = ["hydrate"]
+lib-default-features = false
+lib-profile-release = "wasm-release"

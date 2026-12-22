@@ -1,0 +1,4 @@
+[env]
+# Name of the JS/WASM files in target/site/pkg, also when the server is not built
+# by cargo-leptos (e.g. `cargo zigbuild` for the Raspberry Pi).
+LEPTOS_OUTPUT_NAME = "gym"
