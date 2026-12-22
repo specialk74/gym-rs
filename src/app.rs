@@ -1242,6 +1242,7 @@ fn Routine() -> impl IntoView {
                 </div>
             }).collect_view()}
         </section>
+        <p class="quiet small center">{format!("Gym v{}", crate::VERSION)}</p>
         {move || changed().then(|| view! {
             <div class="save">
                 <button on:click=move |_| draft.set(saved.get_value())>"Annulla"</button>

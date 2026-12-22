@@ -6,6 +6,13 @@
 //! - [`device`]: what the phone offers (storage, sound, screen always on)
 //! - [`db`]: SQLite access (server only)
 
+/// `GYM_VERSION` set at build time by tools/version.sh (GitHub Actions), otherwise
+/// the `version` in Cargo.toml.
+pub const VERSION: &str = match option_env!("GYM_VERSION") {
+    Some(v) => v,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 pub mod api;
 pub mod app;
 pub mod device;

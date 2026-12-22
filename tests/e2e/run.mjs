@@ -42,7 +42,7 @@ const stopServer = () => new Promise((r) => { server.once('exit', r); server.kil
 let failed = false, chrome;
 try {
     await startServer();
-    chrome = spawn(CHROME, ['--headless=new', `--remote-debugging-port=${DEBUG}`, `--user-data-dir=${join(dir, 'chrome')}`,
+    chrome = spawn(CHROME, ['--headless=new', '--no-sandbox', '--disable-gpu', `--remote-debugging-port=${DEBUG}`, `--user-data-dir=${join(dir, 'chrome')}`,
         '--no-first-run', '--autoplay-policy=no-user-gesture-required', 'about:blank'], { stdio: 'ignore' });
     const tab = await waitFor('Chrome', async () =>
         (await (await fetch(`http://127.0.0.1:${DEBUG}/json`)).json()).find((t) => t.type === 'page'), 20000);

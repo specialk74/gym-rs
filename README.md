@@ -66,3 +66,41 @@ node tests/e2e/run.mjs             # interfaccia vera in Chrome, database tempor
 
 Schermo sempre acceso e uso senza rete richiedono HTTPS (sul Pi: `tailscale serve`).
 Il server non ha password: va tenuto dentro la rete di casa o Tailscale.
+
+## Pipeline e Raspberry Pi
+
+`.github/workflows/ci.yml`, a ogni push: clippy, test, test dell'interfaccia in Chrome, build per
+il Pi (`armv7-unknown-linux-musleabihf`, binario statico, con `cargo zigbuild`). Ogni push su
+`main` è una versione (`tools/version.sh`: MAJOR.MINOR da Cargo.toml, PATCH + numero di commit)
+pubblicata come GitHub Release `vX.Y.Z` con `gym-X.Y.Z-armv7-unknown-linux-musleabihf.tar.gz`
+(binario, `site/`, `gym.service`, `install-release.sh`, `backup-db.sh`). Si tengono le ultime 5.
+Dependabot apre ogni lunedì le pull request di aggiornamento; minori e patch vengono unite da sole
+se la CI passa.
+
+Sul Pi, in `~/gym-rs`:
+
+- `install-release.sh --auto`, da cron ogni 5 minuti: se c'è una release più nuova di quella in
+  funzione (`/version`) la scarica, controlla checksum e versione, salva in `backup/` programma,
+  `site` e unit, installa (`/etc/systemd/system/gym.service`, porta 9085) e riavvia. Poi verifica
+  servizio, `/version`, `/health` (database), pagina e file del frontend. Se qualcosa non va
+  rimette la versione di prima e segna quella fallita in `.release-fallita`.
+- `install-release.sh --release 0.1.3`: quella versione, anche più vecchia, per tornare indietro.
+- Database in `~/gym-rs/data/gym.db`; backup ogni notte (`backup-db.sh`) in `~/gym-rs/db-backup`
+  e su Google Drive (`gdrive:GymApp-backup`, con l'rclone di SpesaApp).
+- Dal telefono: `https://<nome-del-pi>.<tua-rete>.ts.net:8444/` con Tailscale acceso
+  (`sudo tailscale serve --bg --https=8444 http://127.0.0.1:9085`), poi "Installa app".
+
+Prima installazione (una volta):
+
+```sh
+mkdir -p ~/gym-rs && cd ~/gym-rs
+curl -fsSLO https://raw.githubusercontent.com/specialk74/gym-rs/main/tools/install-release.sh
+curl -fsSL -o update.env https://raw.githubusercontent.com/specialk74/gym-rs/main/tools/update.env.example
+chmod +x install-release.sh && ./install-release.sh
+crontab -e   # le due righe qui sotto
+```
+
+```
+*/5 * * * * $HOME/gym-rs/install-release.sh --auto >> $HOME/gym-rs/auto-update.log 2>&1
+50 3 * * * REMOTE=gdrive:GymApp-backup RCLONE=$HOME/spesa-rs/bin/rclone $HOME/gym-rs/backup-db.sh Gym=$HOME/gym-rs/data/gym.db >> $HOME/gym-rs/db-backup.log 2>&1
+```

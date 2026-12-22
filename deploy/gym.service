@@ -1,0 +1,15 @@
+# Installed by tools/install-release.sh in /etc/systemd/system.
+[Unit]
+Description=Gym (Rust) - allenamenti con i pesi
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=pi
+WorkingDirectory=/home/pi/gym-rs
+ExecStart=/home/pi/gym-rs/gym-rs --port 9085 --path /home/pi/gym-rs/data --site /home/pi/gym-rs/site
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
