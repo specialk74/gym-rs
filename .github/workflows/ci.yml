@@ -86,9 +86,18 @@ jobs:
       # il server vero (target/release/gym-rs, per questa macchina) e il WASM vero in
       # Chrome (già presente sul runner): la release si fa solo se passano
       - name: Test dell'interfaccia (Chrome)
-        run: node tests/e2e/run.mjs --server target/release/gym-rs
+        run: |
+          set -o pipefail
+          node tests/e2e/run.mjs --server target/release/gym-rs 2>&1 | tee e2e.log
         env:
           CHROME: google-chrome
+
+      # the summary of a run is readable without logging in, the logs are not
+      - name: Riepilogo del test fallito
+        if: failure()
+        run: |
+          [ -f e2e.log ] || exit 0
+          { echo '### Test dell'"'"'interfaccia'; echo '```'; tail -c 6000 e2e.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Server per il Raspberry Pi
         run: cargo zigbuild --release --features ssr --bins --target "$PI_TARGET"

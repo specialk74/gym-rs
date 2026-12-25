@@ -39,7 +39,7 @@ const startServer = async () => {
 };
 const stopServer = () => new Promise((r) => { server.once('exit', r); server.kill(); });
 
-let failed = false, chrome;
+let failed = false, chrome, pageText;
 try {
     await startServer();
     chrome = spawn(CHROME, ['--headless=new', '--no-sandbox', '--disable-gpu', `--remote-debugging-port=${DEBUG}`, `--user-data-dir=${join(dir, 'chrome')}`,
@@ -67,6 +67,7 @@ try {
         return r.result.value;
     };
     const text = () => js('document.body.innerText');
+    pageText = text;
     const has = (t) => waitFor(`text "${t}"`, async () => (await text()).includes(t));
     const tap = async (name) => {
         const at = await waitFor(`button "${name}"`, () => js(`(() => {
@@ -371,6 +372,11 @@ try {
 } catch (e) {
     failed = true;
     console.error(`FAILED: ${e.stack}`);
+    // what the page showed, for a failure where only the log is seen (CI)
+    try {
+        if (pageText) console.error(`page: ${(await pageText()).slice(0, 3000)}`);
+        if (errors.length) console.error(`errors in the page:\n${errors.join('\n')}`);
+    } catch { /* no page */ }
 } finally {
     chrome?.kill();
     server.kill();
