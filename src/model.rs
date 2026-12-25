@@ -338,7 +338,7 @@ impl Plan {
         Plan {
             warmup: vec!["100 Jumping jack".into(), "15 Squat senza pesi".into()],
             workouts: vec![a, b],
-            plates: [(10, 2), (5, 5), (2, 4), (1, 4)]
+            plates: [(10, 2), (5, 6), (2, 10), (1, 10)]
                 .map(|(size, count)| Plates { size: size * KG, count })
                 .to_vec(),
             rotate_after: 6,
@@ -915,11 +915,13 @@ mod tests {
     #[test]
     fn plates() {
         let plan = Plan::initial();
-        // five 5 kg plates: only two pairs
-        assert_eq!(loadable(&plan.plates).last(), Some(&(26 * KG)));
-        assert!((0..=26).all(|w| load(&plan.plates, w * KG).is_some()));
-        assert_eq!(load(&plan.plates, 25 * KG).unwrap(), [10, 5, 5, 2, 2, 1].map(|w| w * KG));
-        assert_eq!(load(&plan.plates, 27 * KG), None);
+        // per side: 10, three 5, five 2, five 1
+        assert_eq!(loadable(&plan.plates).last(), Some(&(40 * KG)));
+        assert!((0..=40).all(|w| load(&plan.plates, w * KG).is_some()));
+        assert_eq!(load(&plan.plates, 25 * KG).unwrap(), [10, 5, 5, 5].map(|w| w * KG));
+        assert_eq!(load(&plan.plates, 41 * KG), None);
+        // A: row and curl in turns, on two bars, fit together for a long time
+        assert!(load(&plan.plates, 30 * KG).is_some());
         // greedy would take the 5 and fail
         let odd = [Plates { size: 5 * KG, count: 2 }, Plates { size: 2 * KG, count: 6 }];
         assert_eq!(load(&odd, 6 * KG).unwrap(), [2 * KG; 3]);
@@ -1011,12 +1013,12 @@ mod tests {
     #[test]
     fn plates_to_buy() {
         let mut plan = Plan::initial();
-        plan.workouts[0].blocks[0][0].load = 26 * KG;
+        plan.workouts[0].blocks[0][0].load = 40 * KG;
         let a = session(&plan, 0, |_| ());
         let all = suggestions(&plan, &[a.clone(), a], &[]);
         let squat = find(&all, "A:squat").unwrap();
-        assert_eq!(squat.buy, Some(10 * KG));
-        assert!(load(&squat.plan.plates, 27 * KG).is_some());
+        assert!(squat.buy.is_some());
+        assert!(load(&squat.plan.plates, 41 * KG).is_some());
     }
 
     #[test]

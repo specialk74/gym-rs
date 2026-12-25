@@ -218,9 +218,9 @@ try {
             const feel = JSON.parse(query('SELECT feel FROM sessions')[0].feel);
             assert(feel.length === 2 && feel[0].exercise === 'squat' && feel[0].rating === 'easy'
                 && feel[1].rating === 'hard', `feel: ${JSON.stringify(feel)}`);
-            // easy: proposed after one session
-            await has("L'ultima volta era facile.");
-            await has('3×5 58 kg → 3×5 60 kg');
+            // easy at the start: a bigger jump, after one session
+            await has('Era facile, e sei ancora all');
+            await has('3×5 58 kg → 3×5 64 kg');
             await waitFor('offline copy', () => js(`caches.open('gym').then((c) => c.keys()).then((k) =>
                 ['.wasm', '.js', '.css'].every((e) => k.some((r) => r.url.includes('/pkg/') && r.url.endsWith(e))))`));
             await stopServer();
