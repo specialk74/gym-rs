@@ -17,12 +17,10 @@ pub const LONG_BREAK_DAYS: i64 = 14;
 /// Sessions with an exercise during which an easy rating makes a bigger jump, to
 /// find the right weight soon.
 pub const CALIBRATION: usize = 3;
-/// Plate sizes known to the app, biggest first.
-pub const PLATE_SIZES: [u32; 8] = [20 * KG, 15 * KG, 10 * KG, 5 * KG, 2 * KG, KG, 500, 250];
-/// The two barbells: squat, bench, deadlift and rows on the long one; curl and military
-/// on the short one.
-pub const LONG_BAR: &str = "lungo";
-pub const SHORT_BAR_ID: &str = "corto";
+/// Plate sizes that can be added, biggest first.
+pub const PLATE_SIZES: [u32; 11] = [25 * KG, 20 * KG, 15 * KG, 10 * KG, 5 * KG, 2_500, 2 * KG, 1_250, KG, 500, 250];
+/// Pairs of plates the app may propose to buy, biggest first.
+const BUY_SIZES: [u32; 8] = [20 * KG, 15 * KG, 10 * KG, 5 * KG, 2 * KG, KG, 500, 250];
 /// Pause after a warm-up set.
 pub const RAMP_REST: u32 = 60;
 /// Seconds to do a set, for the estimated length of a session.
@@ -36,12 +34,23 @@ const LONE_STRENGTH_REST: u32 = 120;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Equipment {
-    /// A barbell of the house: [`LONG_BAR`] or [`SHORT_BAR_ID`].
-    Bar(&'static str),
+    /// A barbell of the house, chosen by [`find_bar`].
+    Bar(Grip),
     Dumbbells,
     /// One dumbbell, held with both hands.
     Dumbbell,
     Body,
+}
+
+/// Which barbell an exercise takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Grip {
+    /// Heavy: the straight bar with the most room (then the heaviest).
+    Heavy,
+    /// Light: the lightest bar, straight or curl.
+    Light,
+    /// The lightest curl bar, else the lightest straight one.
+    Curl,
 }
 
 #[derive(Debug, PartialEq)]
@@ -65,8 +74,7 @@ pub struct Info {
     pub how: &'static str,
 }
 
-const BAR: Equipment = Equipment::Bar(LONG_BAR);
-const SHORT_BAR: Equipment = Equipment::Bar(SHORT_BAR_ID);
+const BAR: Equipment = Equipment::Bar(Grip::Heavy);
 
 pub const CATALOG: &[Info] = &[
     Info { id: "squat", name: "Squat", equipment: BAR, reps: (5, 5), per_leg: false, start: 25 * KG,
@@ -75,11 +83,11 @@ pub const CATALOG: &[Info] = &[
         ramp: &[(5, 60)], then: None, weighted: false, how: "Nel rack, con i fermi all'altezza del petto: da solo è la sicurezza." },
     Info { id: "row", name: "Rematore", equipment: BAR, reps: (8, 12), per_leg: false, start: 15 * KG,
         ramp: &[], then: None, weighted: false, how: "Busto inclinato e schiena piatta, il bilanciere sale verso l'ombelico." },
-    Info { id: "bicep", name: "Bicep", equipment: SHORT_BAR, reps: (10, 12), per_leg: false, start: 10 * KG,
+    Info { id: "bicep", name: "Bicep", equipment: Equipment::Bar(Grip::Curl), reps: (10, 12), per_leg: false, start: 10 * KG,
         ramp: &[], then: None, weighted: false, how: "Gomiti fermi ai fianchi, senza slancio." },
     Info { id: "deadlift", name: "Deadlift", equipment: BAR, reps: (5, 5), per_leg: false, start: 25 * KG,
         ramp: &[(5, 50), (3, 75)], then: None, weighted: false, how: "Ogni ripetizione parte da ferma, a terra." },
-    Info { id: "military", name: "Military", equipment: SHORT_BAR, reps: (8, 10), per_leg: false, start: 11 * KG,
+    Info { id: "military", name: "Military", equipment: Equipment::Bar(Grip::Light), reps: (8, 10), per_leg: false, start: 11 * KG,
         ramp: &[(5, 60)], then: None, weighted: false, how: "In piedi, glutei e addome contratti, senza inarcare la schiena." },
     Info { id: "pullup", name: "Trazioni", equipment: Equipment::Body, reps: (3, 8), per_leg: false, start: 0,
         ramp: &[], then: None, weighted: true, how: "Dalla sbarra a braccia tese fino al mento sopra la sbarra." },
@@ -214,22 +222,44 @@ impl Plates {
 /// Of a cast iron plate with a small hole, in mm: a start, to be measured.
 pub fn typical_thickness(size: u32) -> u32 {
     match size {
+        25_000.. => 52,
         20_000.. => 45,
         15_000.. => 38,
         10_000.. => 32,
         5_000.. => 24,
+        2_500.. => 18,
         2_000.. => 16,
+        1_250.. => 13,
         1_000.. => 12,
         500.. => 9,
         _ => 7,
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BarKind {
+    #[default]
+    Straight,
+    /// Bent, for curls.
+    Curl,
+}
+
+impl BarKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            BarKind::Straight => "dritto",
+            BarKind::Curl => "curl",
+        }
+    }
+}
+
 /// A barbell of the house.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Bar {
-    /// [`LONG_BAR`] or [`SHORT_BAR_ID`].
-    pub id: String,
+    /// Saved before the kind was there: straight.
+    #[serde(default)]
+    pub kind: BarKind,
     /// Grams.
     pub weight: u32,
     /// Millimetres free for the plates on each side.
@@ -237,27 +267,37 @@ pub struct Bar {
 }
 
 impl Bar {
-    /// "Bilanciere lungo"
+    pub fn new(kind: BarKind, weight: u32) -> Bar {
+        Bar { kind, weight, sleeve: 130 }
+    }
+
+    /// "Bilanciere dritto da 8 kg"
     pub fn name(&self) -> String {
-        format!("Bilanciere {}", self.id)
+        format!("Bilanciere {} da {} kg", self.kind.label(), kg(self.weight))
     }
 }
 
 pub fn default_bars() -> Vec<Bar> {
-    // sleeves: 10 + 5 + 5 + 2 + 2 + 1 kg fit on the long one, and nothing more
-    vec![
-        Bar { id: LONG_BAR.into(), weight: 8 * KG, sleeve: 130 },
-        Bar { id: SHORT_BAR_ID.into(), weight: 6 * KG, sleeve: 130 },
-    ]
+    // sleeves: 10 + 5 + 5 + 2 + 2 + 1 kg fit on the 8 kg one, and nothing more
+    vec![Bar::new(BarKind::Straight, 8 * KG), Bar::new(BarKind::Straight, 6 * KG)]
 }
 
-/// The barbell `id`: as set, or as at the start.
-pub fn find_bar(bars: &[Bar], id: &str) -> Bar {
-    bars.iter()
-        .chain(&default_bars())
-        .find(|b| b.id == id)
-        .cloned()
-        .unwrap_or(Bar { id: id.into(), weight: 0, sleeve: u32::MAX })
+/// The barbell for `grip` among `bars`, if one fits.
+pub fn bar_index(bars: &[Bar], grip: Grip) -> Option<usize> {
+    let all = bars.iter().enumerate();
+    let straight = || all.clone().filter(|(_, b)| b.kind == BarKind::Straight);
+    let lightest = |it: &mut dyn Iterator<Item = (usize, &Bar)>| it.min_by_key(|(i, b)| (b.weight, *i)).map(|(i, _)| i);
+    match grip {
+        Grip::Heavy => straight().max_by_key(|(i, b)| (b.sleeve, b.weight, std::cmp::Reverse(*i))).map(|(i, _)| i),
+        Grip::Light => lightest(&mut all.clone()),
+        Grip::Curl => lightest(&mut all.clone().filter(|(_, b)| b.kind == BarKind::Curl))
+            .or_else(|| lightest(&mut straight())),
+    }
+}
+
+/// The barbell for `grip`; with none fitting, one weighing nothing (shown as missing).
+pub fn find_bar(bars: &[Bar], grip: Grip) -> Bar {
+    bar_index(bars, grip).map_or(Bar { kind: BarKind::Straight, weight: 0, sleeve: u32::MAX }, |i| bars[i].clone())
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -463,6 +503,8 @@ impl Plan {
     /// its plates at every set. The second one goes in turns with the next exercise done
     /// alone on something else, or alone after the first.
     pub fn untangle(&mut self) {
+        let bars = self.bars.clone();
+        let same_bar = |a: &Slot, b: &Slot| same_bar(&bars, a, b);
         for workout in &mut self.workouts {
             while let Some(i) = workout.blocks.iter().position(|b| b.len() == 2 && same_bar(&b[0], &b[1])) {
                 let second = workout.blocks[i].pop().expect("two slots");
@@ -523,9 +565,15 @@ impl Plan {
     }
 }
 
-/// Both on the same barbell (same weight of bar: there is one of each).
-fn same_bar(a: &Slot, b: &Slot) -> bool {
-    matches!((a.info().equipment, b.info().equipment), (Equipment::Bar(x), Equipment::Bar(y)) if x == y)
+/// The barbell of `slot` among `bars`.
+fn bar_of(bars: &[Bar], slot: &Slot) -> Option<usize> {
+    let Equipment::Bar(grip) = slot.info().equipment else { return None };
+    bar_index(bars, grip)
+}
+
+/// Both on the same barbell.
+fn same_bar(bars: &[Bar], a: &Slot, b: &Slot) -> bool {
+    bar_of(bars, a).is_some_and(|x| bar_of(bars, b) == Some(x))
 }
 
 fn record(slot: &Slot, reps: u32, load: u32, ramp: bool, rest: u32) -> SetRecord {
@@ -711,7 +759,7 @@ pub fn step_load(plates: &[Plates], bars: &[Bar], exercise: &str, load: u32, up:
 /// The biggest single pair of plates that, bought, makes `side` loadable: big plates
 /// also leave room on the bar.
 fn pair_to_buy(plates: &[Plates], sleeve: u32, side: u32) -> Option<u32> {
-    PLATE_SIZES.into_iter().find(|&size| load(&with_pair(plates, size), sleeve, side).is_some())
+    BUY_SIZES.into_iter().find(|&size| load(&with_pair(plates, size), sleeve, side).is_some())
 }
 
 fn with_pair(plates: &[Plates], size: u32) -> Vec<Plates> {
@@ -727,14 +775,13 @@ fn with_pair(plates: &[Plates], size: u32) -> Vec<Plates> {
 /// barbell, keeps its own on.
 fn free_plates(plan: &Plan, workout: usize, slot: &Slot) -> Vec<Plates> {
     let mut plates = plan.plates.clone();
-    let Equipment::Bar(id) = slot.info().equipment else { return plates };
+    let Some(mine) = bar_of(&plan.bars, slot) else { return plates };
     let block = plan.workouts[workout].blocks.iter().find(|b| b.iter().any(|s| s.exercise == slot.exercise));
-    let partner = block.into_iter().flatten().find(|s| {
-        matches!(s.info().equipment, Equipment::Bar(other) if other != id)
+    let partner = block.into_iter().flatten().find_map(|s| {
+        bar_of(&plan.bars, s).filter(|&other| other != mine).map(|other| (s, other))
     });
-    let Some(partner) = partner else { return plates };
-    let Equipment::Bar(other) = partner.info().equipment else { return plates };
-    for size in load(&plates, find_bar(&plan.bars, other).sleeve, partner.load).unwrap_or_default() {
+    let Some((partner, other)) = partner else { return plates };
+    for size in load(&plates, plan.bars[other].sleeve, partner.load).unwrap_or_default() {
         if let Some(p) = plates.iter_mut().find(|p| p.size == size) {
             p.count = p.count.saturating_sub(2);
         }
@@ -1014,7 +1061,7 @@ mod tests {
     #[test]
     fn plates() {
         let plan = Plan::initial();
-        let long = find_bar(&plan.bars, LONG_BAR);
+        let long = find_bar(&plan.bars, Grip::Heavy);
         // per side: 10, three 5, five 2, five 1; all of them only with room for it
         assert_eq!(loadable(&plan.plates, u32::MAX).last(), Some(&(40 * KG)));
         assert!((0..=40).all(|w| load(&plan.plates, u32::MAX, w * KG).is_some()));
@@ -1054,7 +1101,7 @@ mod tests {
         assert_eq!(ex, ["bench", "bench", "bench", "bench", "row", "bicep", "row", "bicep", "row", "bicep"]);
         for plan in TEMPLATES.iter().map(|t| Plan::template(t.0)) {
             let blocks = plan.workouts.iter().flat_map(|w| &w.blocks);
-            assert!(blocks.filter(|b| b.len() == 2).all(|b| !same_bar(&b[0], &b[1])));
+            assert!(blocks.filter(|b| b.len() == 2).all(|b| !same_bar(&plan.bars, &b[0], &b[1])));
         }
         // squat warm-up: 50% and 75% of 58 kg
         assert_eq!((a[0].target_load, a[1].target_load), (10 * KG, 17 * KG));
@@ -1144,21 +1191,49 @@ mod tests {
     }
 
     #[test]
+    fn barbells_chosen_by_kind() {
+        let straight = |kg| Bar::new(BarKind::Straight, kg * KG);
+        let curl = |kg| Bar::new(BarKind::Curl, kg * KG);
+        // as at home: heavy on the 8 kg one, curl and military on the 6 kg one
+        let home = default_bars();
+        assert_eq!(bar_index(&home, Grip::Heavy), Some(0));
+        assert_eq!((bar_index(&home, Grip::Curl), bar_index(&home, Grip::Light)), (Some(1), Some(1)));
+        // the 6 kg one is a curl bar: the same
+        let bent = [straight(8), curl(6)];
+        assert_eq!((bar_index(&bent, Grip::Heavy), bar_index(&bent, Grip::Curl), bar_index(&bent, Grip::Light)), (Some(0), Some(1), Some(1)));
+        // a 20 kg straight bar with more room bought: heavy lifts on it
+        let mut more = vec![straight(8), curl(6), straight(20)];
+        more[2].sleeve = 300;
+        assert_eq!(bar_index(&more, Grip::Heavy), Some(2));
+        // only a curl bar: nothing for the squat
+        assert_eq!(bar_index(&[curl(7)], Grip::Heavy), None);
+        assert_eq!(find_bar(&[curl(7)], Grip::Heavy).weight, 0);
+        // one bar only: row and curl can no longer go in turns
+        let mut plan = Plan::initial();
+        plan.bars = vec![straight(8)];
+        plan.untangle();
+        assert!(plan.workouts[0].blocks.iter().all(|b| b.len() == 1));
+        // saved before kinds: straight
+        let old: Vec<Bar> = serde_json::from_str(r#"[{"id":"lungo","weight":8000,"sleeve":130}]"#).unwrap();
+        assert_eq!(old, [straight(8)]);
+    }
+
+    #[test]
     fn workout_b_needs_no_plate_changes() {
         // the bar of each exercise only gets lighter, or another bar is used
         for plan in TEMPLATES.iter().map(|t| Plan::template(t.0)) {
             for workout in &plan.workouts {
-                let mut last: BTreeMap<&str, u32> = BTreeMap::new();
+                let mut last: BTreeMap<usize, u32> = BTreeMap::new();
                 for block in &workout.blocks {
                     for slot in block {
-                        if let Equipment::Bar(id) = slot.info().equipment {
-                            if let Some(&before) = last.get(id) {
+                        if let Some(id) = bar_of(&plan.bars, slot) {
+                            if let Some(&before) = last.get(&id) {
                                 assert!(slot.load <= before, "{}: {} after {before}", workout.name, slot.exercise);
                             }
                             last.insert(id, slot.load);
                         }
                     }
-                    assert!(block.len() < 2 || !same_bar(&block[0], &block[1]));
+                    assert!(block.len() < 2 || !same_bar(&plan.bars, &block[0], &block[1]));
                 }
             }
         }

@@ -67,8 +67,12 @@ Ogni proposta va accettata; una per esercizio.
 
 ## Attrezzi
 
-Pagina in comune per tutti: dischi (quanti e spessore in mm) e i due bilancieri (peso e spazio per
-lato in mm). Il carico usa la combinazione di dischi più sottile (un 5 invece di 2 + 2 + 1) e solo
+Pagina in comune per tutti: tipi di dischi (da aggiungere o togliere: quanti e spessore in mm) e
+bilancieri (da aggiungere o togliere: dritto o curl, peso, spazio per lato in mm). Ogni esercizio
+prende da solo il bilanciere: Squat, Bench, Deadlift e i rematori il dritto con più spazio (poi il
+più pesante), Bicep il curl più leggero (o il dritto più leggero), Military il più leggero. Senza un
+bilanciere dritto la pagina lo segnala. Con un solo bilanciere, Rematore e Bicep non sono più
+alternati. Il carico usa la combinazione di dischi più sottile (un 5 invece di 2 + 2 + 1) e solo
 quello che ci sta davvero. Valori di partenza: spessori tipici della ghisa (10 kg 32 mm, 5 kg 24,
 2 kg 16, 1 kg 12, 20 kg 45) e 130 mm per lato, così sul bilanciere lungo entra 10 + 5 + 5 + 2 + 2 + 1
 e niente di più: vanno misurati e corretti.

@@ -166,7 +166,7 @@ try {
             await has('mancano circa 35 min');
             await has('riscaldamento 1 di 2');
             await has('5×28 kg');
-            await has('10 per lato · bilanciere lungo da 8 kg');
+            await has('10 per lato · bilanciere dritto da 8 kg');
             await tap('Ripetizioni: meno');
             await tap('Kg per lato: più');
             await has('4×30 kg');
@@ -290,15 +290,31 @@ try {
             await waitFor('save bar gone', () => js(`!document.querySelector('.save')`));
             await tap('Attrezzi');
             await has('Ci stanno fino a 27 kg per lato (10 + 5 + 5 + 5 + 2): 62 kg in tutto.');
-            await tap('Dischi da 0,5 kg: più');
-            await tap('Dischi da 0,5 kg: più');
-            await tap('Bilanciere lungo, spazio per lato: più');
-            await has('Ci stanno fino a 28 kg per lato');
+            await has('Per: Squat, Bench, Rematore, Deadlift, Stacco rumeno.');
+            // a new kind of plate, one removed
+            await js(`(() => { const s = document.querySelector('select'); s.value = '500'; s.dispatchEvent(new Event('change')); })()`);
+            await tap('Aggiungi');
+            await has('Da 0,5 kg');
+            await tap('Togli i dischi da 1 kg');
+            await waitFor('1 kg removed', () => js(`![...document.querySelectorAll('button')].some((b) => b.innerText === 'Togli i dischi da 1 kg')
+                && [...document.querySelectorAll('option')].some((o) => o.value === '1000')`));
+            // the 6 kg bar is a curl bar; a second straight bar with more room
+            await tap('Bilanciere 1, spazio per lato: più');
+            await has('Ci stanno fino a 27,5 kg per lato');
+            await js(`[...document.querySelectorAll('.choice-row')][1].querySelectorAll('button')[1].click()`);
+            await has('Bilanciere curl da 6 kg');
+            await tap('Aggiungi dritto');
+            await has('Bilanciere dritto da 10 kg');
             await shot('10-attrezzi');
+            await tap('Togli il bilanciere dritto da 10 kg');
+            await waitFor('bar removed', async () => !(await text()).includes('Bilanciere dritto da 10 kg'));
             await tap('Salva attrezzi');
             const setting = (key) => JSON.parse(query(`SELECT json FROM settings WHERE key = '${key}'`)[0]?.json ?? 'null');
-            await waitFor('gear saved', () => setting('bars')?.[0].sleeve === 135
-                && setting('plates').some((p) => p.size === 500 && p.count === 2 && p.thick === 9));
+            await waitFor('gear saved', () => {
+                const bars = setting('bars'), plates = setting('plates');
+                return bars?.length === 2 && bars[0].sleeve === 135 && bars[1].kind === 'curl'
+                    && plates.some((p) => p.size === 500 && p.count === 2 && p.thick === 9) && !plates.some((p) => p.size === 1000);
+            });
             await waitFor('save bar gone', () => js(`!document.querySelector('.save')`));
         },
         async 'una persona in più, con i suoi dati'() {
@@ -333,7 +349,7 @@ try {
             await tap('Scheda');
             await has('Goblet squat');
             await tap('Attrezzi');
-            await has('Bilanciere lungo');
+            await has('Bilanciere curl da 6 kg');
             assert(await js(`document.querySelector('[aria-label="Dischi da 0,5 kg"] span').textContent`) === '2 dischi', 'plates');
             assert(query("SELECT COUNT(*) AS n FROM profiles")[0].n === 2, 'profiles');
             // back to Marco: his sessions are there

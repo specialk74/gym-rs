@@ -10,9 +10,9 @@ use serde::{Deserialize, Serialize};
 use crate::api::{create_profile, delete_session, get_data, save_plan, save_session};
 use crate::device;
 use crate::model::{
-    Bar, CATALOG, Data, Equipment, Feel, Info, KG, LONG_BREAK_DAYS, PLATE_SIZES, Plan, Plates, Rating,
+    Bar, BarKind, CATALOG, Grip, Data, Equipment, Feel, Info, KG, LONG_BREAK_DAYS, PLATE_SIZES, Plan, Plates, Rating,
     Session, SetRecord, TEMPLATES, clock, find_bar, info, kg, load, minutes, most, seconds_left, step_load,
-    suggestions, typical_thickness,
+    suggestions,
 };
 
 const DAY: i64 = 86_400;
@@ -536,7 +536,11 @@ fn load_text(plates: &[Plates], bars: &[Bar], info: &Info, load: u32) -> String 
     match info.equipment {
         Equipment::Bar(id) => {
             let bar = find_bar(bars, id);
-            format!("{} per lato · {} da {} kg", plates_text(plates, &bar, load), bar.name().to_lowercase(), kg(bar.weight))
+            if bar.weight == 0 {
+                let kind = if id == Grip::Heavy { " dritto" } else { "" };
+                return format!("Manca un bilanciere{kind}: aggiungilo in Attrezzi.");
+            }
+            format!("{} per lato · {}", plates_text(plates, &bar, load), bar.name().to_lowercase())
         }
         _ => info.weight(bars, load),
     }
@@ -1305,81 +1309,142 @@ fn GearPage() -> impl IntoView {
         (plan.plates, plan.bars) = draft.get_untracked();
         ctx.change_plan(plan);
     };
-    let bars = plan.bars.iter().enumerate().map(|(i, bar)| {
-        let name = bar.name();
-        let edit = move |f: &dyn Fn(&mut Bar)| draft.update(|(_, bars)| f(&mut bars[i]));
-        let fits = move || draft.with(|(plates, bars)| {
-            let (side, on) = most(plates, &bars[i]);
-            let how = if on.is_empty() { String::new() } else {
-                format!(" ({})", on.into_iter().map(kg).collect::<Vec<_>>().join(" + "))
+    // what each exercise on a barbell uses now
+    let uses = move |i: usize| draft.with(|(_, bars)| {
+        let names: Vec<_> = CATALOG
+            .iter()
+            .filter(|e| matches!(e.equipment, Equipment::Bar(g) if crate::model::bar_index(bars, g) == Some(i)))
+            .map(|e| e.name)
+            .collect();
+        if names.is_empty() { "Per ora non lo usa nessun esercizio.".to_string() } else { format!("Per: {}.", names.join(", ")) }
+    });
+    let missing = move || draft.with(|(_, bars)| {
+        crate::model::bar_index(bars, Grip::Heavy).is_none().then_some(
+            "Serve almeno un bilanciere dritto: Squat, Bench, Deadlift e Rematore lo usano.",
+        )
+    });
+    let bars = move || {
+        let count = draft.with(|(_, bars)| bars.len());
+        (0..count).map(|i| {
+            let name = move || draft.with(|(_, b)| b.get(i).map(Bar::name).unwrap_or_default());
+            let edit = move |f: &dyn Fn(&mut Bar)| draft.update(|(_, bars)| if let Some(b) = bars.get_mut(i) { f(b) });
+            let fits = move || draft.with(|(plates, bars)| {
+                let bar = bars.get(i)?;
+                let (side, on) = most(plates, bar);
+                let how = if on.is_empty() { String::new() } else {
+                    format!(" ({})", on.into_iter().map(kg).collect::<Vec<_>>().join(" + "))
+                };
+                Some(format!("Ci stanno fino a {} kg per lato{how}: {} kg in tutto.", kg(side), kg(bar.weight + 2 * side)))
+            });
+            let kind_button = move |kind: BarKind| view! {
+                <button
+                    class:selected=move || draft.with(|(_, b)| b.get(i).is_some_and(|b| b.kind == kind))
+                    aria-pressed=move || draft.with(|(_, b)| b.get(i).is_some_and(|b| b.kind == kind)).to_string()
+                    on:click=move |_| edit(&|b| b.kind = kind)
+                >{kind.label()}</button>
             };
-            format!("Ci stanno fino a {} kg per lato{how}: {} kg in tutto.", kg(side), kg(bars[i].weight + 2 * side))
-        });
-        view! {
-            <section class="card">
-                <h2>{name.clone()}</h2>
-                <div class="row">
-                    <span>"Peso"</span>
-                    <Stepper
-                        label=format!("{name}, peso")
-                        value=Signal::derive(move || format!("{} kg", draft.with(|(_, b)| kg(b[i].weight))))
-                        change=move |up| edit(&|b| b.weight = if up { b.weight + 500 } else { b.weight.saturating_sub(500) })
-                    />
+            view! {
+                <section class="card">
+                    <h2>{name}</h2>
+                    <div class="row">
+                        <span>"Tipo"</span>
+                        <div class="choice-row" role="group" aria-label=move || format!("{}, tipo", name())>
+                            {kind_button(BarKind::Straight)}
+                            {kind_button(BarKind::Curl)}
+                        </div>
+                    </div>
+                    <div class="row">
+                        <span>"Peso"</span>
+                        <Stepper
+                            label=format!("Bilanciere {}, peso", i + 1)
+                            value=Signal::derive(move || format!("{} kg", draft.with(|(_, b)| b.get(i).map(|b| kg(b.weight)).unwrap_or_default())))
+                            change=move |up| edit(&|b| b.weight = if up { b.weight + 500 } else { b.weight.saturating_sub(500).max(500) })
+                        />
+                    </div>
+                    <div class="row">
+                        <span>"Spazio per lato"</span>
+                        <Stepper
+                            label=format!("Bilanciere {}, spazio per lato", i + 1)
+                            value=Signal::derive(move || format!("{} mm", draft.with(|(_, b)| b.get(i).map_or(0, |b| b.sleeve))))
+                            change=move |up| edit(&|b| b.sleeve = if up { b.sleeve + 5 } else { b.sleeve.saturating_sub(5).max(5) })
+                        />
+                    </div>
+                    <p class="quiet small">{fits}</p>
+                    <p class="quiet small">{move || uses(i)}</p>
+                    <button class="plain" on:click=move |_| draft.update(|(_, bars)| { bars.remove(i); })>
+                        {move || format!("Togli il {}", name().to_lowercase())}
+                    </button>
+                </section>
+            }
+        }).collect_view()
+    };
+    let new_plate = RwSignal::new(String::new());
+    let plates = move || {
+        let sizes: Vec<u32> = draft.with(|(plates, _)| plates.iter().map(|p| p.size).collect());
+        sizes.into_iter().map(|size| {
+            let get = move |f: &dyn Fn(&Plates) -> u32| draft.with(|(plates, _)| plates.iter().find(|p| p.size == size).map_or(0, f));
+            let edit = move |f: &dyn Fn(&mut Plates)| draft.update(|(plates, _)| {
+                if let Some(p) = plates.iter_mut().find(|p| p.size == size) {
+                    f(p);
+                }
+            });
+            view! {
+                <div class="set">
+                    <p>
+                        <strong>{format!("Da {} kg", kg(size))}</strong>" "
+                        <button class="plain small" on:click=move |_| draft.update(|(plates, _)| plates.retain(|p| p.size != size))>
+                            {format!("Togli i dischi da {} kg", kg(size))}
+                        </button>
+                    </p>
+                    <div class="grid2">
+                        <Stepper
+                            label=format!("Dischi da {} kg", kg(size))
+                            value=Signal::derive(move || format!("{} dischi", get(&|p| p.count)))
+                            change=move |up| edit(&|p| p.count = if up { p.count + 1 } else { p.count.saturating_sub(1) })
+                        />
+                        <Stepper
+                            label=format!("Spessore dei dischi da {} kg", kg(size))
+                            value=Signal::derive(move || format!("{} mm", get(&|p| p.thickness())))
+                            change=move |up| edit(&|p| {
+                                let thick = p.thickness();
+                                p.thick = if up { thick + 1 } else { thick.saturating_sub(1).max(1) };
+                            })
+                        />
+                    </div>
                 </div>
-                <div class="row">
-                    <span>"Spazio per lato"</span>
-                    <Stepper
-                        label=format!("{name}, spazio per lato")
-                        value=Signal::derive(move || format!("{} mm", draft.with(|(_, b)| b[i].sleeve)))
-                        change=move |up| edit(&|b| b.sleeve = if up { b.sleeve + 5 } else { b.sleeve.saturating_sub(5) })
-                    />
-                </div>
-                <p class="quiet small">{fits}</p>
-            </section>
-        }
-    }).collect_view();
-    let plates = PLATE_SIZES.into_iter().map(|size| {
-        let get = move |f: &dyn Fn(&Plates) -> u32| draft.with(|(plates, _)| plates.iter().find(|p| p.size == size).map_or(0, f));
-        let edit = move |f: &dyn Fn(&mut Plates)| draft.update(|(plates, _)| {
+            }
+        }).collect_view()
+    };
+    let addable = move || draft.with(|(plates, _)| {
+        PLATE_SIZES.into_iter().filter(|s| !plates.iter().any(|p| p.size == *s)).collect::<Vec<_>>()
+    });
+    let add_plate = move |_| {
+        let Ok(size) = new_plate.get_untracked().parse::<u32>() else { return };
+        draft.update(|(plates, _)| {
             if !plates.iter().any(|p| p.size == size) {
-                plates.push(Plates::new(size, 0));
+                plates.push(Plates::new(size, 2));
                 plates.sort_by_key(|p| std::cmp::Reverse(p.size));
             }
-            if let Some(p) = plates.iter_mut().find(|p| p.size == size) {
-                f(p);
-            }
         });
-        view! {
-            <div class="set">
-                <p><strong>{format!("Da {} kg", kg(size))}</strong></p>
-                <div class="grid2">
-                    <Stepper
-                        label=format!("Dischi da {} kg", kg(size))
-                        value=Signal::derive(move || format!("{} dischi", get(&|p| p.count)))
-                        change=move |up| edit(&|p| p.count = if up { p.count + 1 } else { p.count.saturating_sub(1) })
-                    />
-                    <Stepper
-                        label=format!("Spessore dei dischi da {} kg", kg(size))
-                        value=Signal::derive(move || {
-                            let thick = get(&|p| p.thickness());
-                            format!("{} mm", if thick == 0 { typical_thickness(size) } else { thick })
-                        })
-                        change=move |up| edit(&|p| {
-                            let thick = p.thickness();
-                            p.thick = if up { thick + 1 } else { thick.saturating_sub(1).max(1) };
-                        })
-                    />
-                </div>
-            </div>
-        }
-    }).collect_view();
+        new_plate.set(String::new());
+    };
     view! {
         <h1>"Attrezzi"</h1>
         <p class="quiet">
             "In comune per tutti. Le proposte usano solo i pesi che entrano davvero sul bilanciere, "
             "e se servono dischi nuovi ti dicono quali comprare."
         </p>
+        <h2>"Bilancieri"</h2>
+        <p class="quiet small">
+            "Ogni esercizio prende da solo il bilanciere adatto: quelli pesanti il dritto con più spazio, "
+            "Bicep il curl più leggero (o il dritto più leggero), Military il più leggero."
+        </p>
+        {move || missing().map(|m| view! { <p class="warning" role="alert">{m}</p> })}
         {bars}
+        <div class="buttons">
+            <button on:click=move |_| draft.update(|(_, bars)| bars.push(Bar::new(BarKind::Straight, 10 * KG)))>"Aggiungi dritto"</button>
+            <button on:click=move |_| draft.update(|(_, bars)| bars.push(Bar::new(BarKind::Curl, 7 * KG)))>"Aggiungi curl"</button>
+        </div>
         <section class="card">
             <h2>"Dischi"</h2>
             <p class="quiet small">
@@ -1387,6 +1452,19 @@ fn GearPage() -> impl IntoView {
                 "misurali e correggili, così il conto dello spazio è giusto."
             </p>
             {plates}
+            <div class="row add">
+                <select
+                    aria-label="Tipo di disco da aggiungere"
+                    prop:value=move || new_plate.get()
+                    on:change=move |e| new_plate.set(event_target_value(&e))
+                >
+                    <option value="">"Aggiungi un tipo di disco…"</option>
+                    {move || addable().into_iter().map(|size| view! {
+                        <option value=size.to_string()>{format!("Da {} kg", kg(size))}</option>
+                    }).collect_view()}
+                </select>
+                <button disabled=move || new_plate.with(String::is_empty) on:click=add_plate>"Aggiungi"</button>
+            </div>
         </section>
         {move || changed().then(|| view! {
             <div class="save">

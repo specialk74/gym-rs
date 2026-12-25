@@ -115,9 +115,9 @@ pub fn load(conn: &mut Connection, profile: i64) -> Result<Data> {
     let profile = if plan.is_some() { profile } else { 0 };
     // a routine saved by an older version is replaced by the current one
     let mut plan = plan.and_then(|json| from_json(&json).ok()).unwrap_or_else(Plan::initial);
-    plan.untangle();
     plan.plates = plates(conn)?;
     plan.bars = bars(conn)?;
+    plan.untangle();
 
     let mut stmt = conn.prepare(
         "SELECT id, workout, started_at, ended_at, light, feel FROM sessions
