@@ -74,10 +74,13 @@ try {
             const b = [...document.querySelectorAll('button, summary, .check')].find((b) => !b.disabled &&
                 (b.getAttribute('aria-label') ?? b.innerText.trim()) === ${JSON.stringify(name)});
             if (!b) return null;
+            // wider than the screen, the phone zooms out and taps land elsewhere
+            if (document.documentElement.scrollWidth > screen.width) return { overflow: document.documentElement.scrollWidth };
             b.scrollIntoView({ block: 'center' });
             const r = b.getBoundingClientRect();
             return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
         })()`));
+        assert(!at.overflow, `page ${at.overflow} px wide, wider than the screen, tapping "${name}"`);
         await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [at] });
         await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
         await sleep(60);
@@ -111,7 +114,7 @@ try {
 
     await send('Page.enable');
     await send('Runtime.enable');
-    await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+    await send('Emulation.setDeviceMetricsOverride', { width: 360, height: 740, deviceScaleFactor: 2, mobile: true });
     await send('Emulation.setTouchEmulationEnabled', { enabled: true });
     await send('Page.navigate', { url: URL_ });
 

@@ -1458,7 +1458,7 @@ fn GearPage() -> impl IntoView {
                     prop:value=move || new_plate.get()
                     on:change=move |e| new_plate.set(event_target_value(&e))
                 >
-                    <option value="">"Aggiungi un tipo di disco…"</option>
+                    <option value="">"Nuovo tipo…"</option>
                     {move || addable().into_iter().map(|size| view! {
                         <option value=size.to_string()>{format!("Da {} kg", kg(size))}</option>
                     }).collect_view()}
