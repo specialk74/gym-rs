@@ -279,7 +279,7 @@ impl Bar {
 
 pub fn default_bars() -> Vec<Bar> {
     // sleeves: 10 + 5 + 5 + 2 + 2 + 1 kg fit on the 8 kg one, and nothing more
-    vec![Bar::new(BarKind::Straight, 8 * KG), Bar::new(BarKind::Straight, 6 * KG)]
+    vec![Bar::new(BarKind::Straight, 8 * KG), Bar::new(BarKind::Curl, 6 * KG)]
 }
 
 /// The barbell for `grip` among `bars`, if one fits.
@@ -1198,8 +1198,9 @@ mod tests {
         let home = default_bars();
         assert_eq!(bar_index(&home, Grip::Heavy), Some(0));
         assert_eq!((bar_index(&home, Grip::Curl), bar_index(&home, Grip::Light)), (Some(1), Some(1)));
-        // the 6 kg one is a curl bar: the same
-        let bent = [straight(8), curl(6)];
+        assert_eq!(home, [straight(8), curl(6)]);
+        // were the 6 kg one straight: the same
+        let bent = [straight(8), straight(6)];
         assert_eq!((bar_index(&bent, Grip::Heavy), bar_index(&bent, Grip::Curl), bar_index(&bent, Grip::Light)), (Some(0), Some(1), Some(1)));
         // a 20 kg straight bar with more room bought: heavy lifts on it
         let mut more = vec![straight(8), curl(6), straight(20)];
