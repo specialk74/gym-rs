@@ -59,7 +59,19 @@ Ogni proposta va accettata; una per esercizio.
   più leggera, che non influisce sulle proposte.
 - **Fase di avvio**: nelle prime 3 sedute con un esercizio, *Facile* fa un salto più grande (circa 5 kg
   col bilanciere, 2 kg coi manubri, 2 ripetizioni a corpo libero), per trovare presto il peso giusto.
-- Se i dischi non bastano, la proposta dice quale coppia comprare.
+- Se i dischi non bastano, o non c'è più spazio sul bilanciere, la proposta dice quale coppia
+  comprare: la più grande che risolve, perché i dischi grandi lasciano spazio (al bilanciere lungo
+  pieno, 2 dischi da 20 kg).
+- Due esercizi alternati su bilancieri diversi (Rematore e Bicep) usano gli stessi dischi insieme:
+  per uno contano solo quelli che l'altro lascia liberi.
+
+## Attrezzi
+
+Pagina in comune per tutti: dischi (quanti e spessore in mm) e i due bilancieri (peso e spazio per
+lato in mm). Il carico usa la combinazione di dischi più sottile (un 5 invece di 2 + 2 + 1) e solo
+quello che ci sta davvero. Valori di partenza: spessori tipici della ghisa (10 kg 32 mm, 5 kg 24,
+2 kg 16, 1 kg 12, 20 kg 45) e 130 mm per lato, così sul bilanciere lungo entra 10 + 5 + 5 + 2 + 2 + 1
+e niente di più: vanno misurati e corretti.
 - Le pause non vengono accorciate: per forza e massa 1:30–3:00 servono. Il tempo si risparmia
   alternando esercizi che non si disturbano.
 

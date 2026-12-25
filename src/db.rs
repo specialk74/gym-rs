@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension, Result, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::model::{Data, Plan, Plates, Profile, Session, SetRecord};
+use crate::model::{Bar, Data, Plan, Plates, Profile, Session, SetRecord, default_bars};
 
 const SCHEMA: &str = "
 PRAGMA foreign_keys = ON;
@@ -87,11 +87,21 @@ fn from_json<T: DeserializeOwned>(text: &str) -> Result<T> {
         .map_err(|e| rusqlite::Error::FromSqlConversionFailure(0, Type::Text, e.into()))
 }
 
+/// A setting shared by everybody; `None` if never saved.
+fn setting<T: DeserializeOwned>(conn: &Connection, key: &str) -> Result<Option<T>> {
+    let json: Option<String> =
+        conn.query_row("SELECT json FROM settings WHERE key = ?", [key], |r| r.get(0)).optional()?;
+    Ok(json.and_then(|j| from_json(&j).ok()))
+}
+
 /// The plates of the house.
 fn plates(conn: &Connection) -> Result<Vec<Plates>> {
-    let json: Option<String> =
-        conn.query_row("SELECT json FROM settings WHERE key = 'plates'", [], |r| r.get(0)).optional()?;
-    Ok(json.and_then(|j| from_json(&j).ok()).unwrap_or_else(|| Plan::initial().plates))
+    Ok(setting(conn, "plates")?.unwrap_or_else(|| Plan::initial().plates))
+}
+
+/// The barbells of the house.
+fn bars(conn: &Connection) -> Result<Vec<Bar>> {
+    Ok(setting(conn, "bars")?.unwrap_or_else(default_bars))
 }
 
 /// What `profile` sees; with a profile not there (0: none chosen), only the names.
@@ -107,6 +117,7 @@ pub fn load(conn: &mut Connection, profile: i64) -> Result<Data> {
     let mut plan = plan.and_then(|json| from_json(&json).ok()).unwrap_or_else(Plan::initial);
     plan.untangle();
     plan.plates = plates(conn)?;
+    plan.bars = bars(conn)?;
 
     let mut stmt = conn.prepare(
         "SELECT id, workout, started_at, ended_at, light, feel FROM sessions
@@ -163,7 +174,7 @@ pub fn create_profile(conn: &mut Connection, name: &str, template: &str) -> Resu
     Ok(Some(conn.last_insert_rowid()))
 }
 
-/// Saves the routine of `profile`, and the plates for everybody.
+/// Saves the routine of `profile`, and plates and barbells for everybody.
 pub fn save_plan(conn: &mut Connection, profile: i64, plan: &Plan) -> Result<()> {
     let tx = conn.transaction()?;
     tx.execute("UPDATE profiles SET plan = ? WHERE id = ?", params![to_json(plan)?, profile])?;
@@ -171,6 +182,7 @@ pub fn save_plan(conn: &mut Connection, profile: i64, plan: &Plan) -> Result<()>
         "INSERT OR REPLACE INTO settings (key, json) VALUES ('plates', ?)",
         [to_json(&plan.plates)?],
     )?;
+    tx.execute("INSERT OR REPLACE INTO settings (key, json) VALUES ('bars', ?)", [to_json(&plan.bars)?])?;
     tx.commit()
 }
 
@@ -235,7 +247,8 @@ mod tests {
         save_session(&mut conn, &session).unwrap();
         save_session(&mut conn, &session).unwrap();
         plan.rotate_after = 4;
-        plan.plates.push(Plates { size: 500, count: 2 });
+        plan.plates.push(Plates::new(500, 2));
+        plan.bars[1].sleeve = 90;
         save_plan(&mut conn, marco, &plan).unwrap();
 
         let data = load(&mut conn, marco).unwrap();
@@ -243,7 +256,7 @@ mod tests {
         assert_eq!(data.profiles.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Marco", "Luca"]);
         // the plates are everybody's, the sessions not
         let data = load(&mut conn, luca).unwrap();
-        assert_eq!(data.plan.plates, plan.plates);
+        assert_eq!((&data.plan.plates, &data.plan.bars), (&plan.plates, &plan.bars));
         assert!(data.sessions.is_empty());
 
         // a routine of an older version

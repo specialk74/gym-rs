@@ -5,7 +5,7 @@
 //! grams on each side for a barbell, the weight of each dumbbell, the extra weight
 //! for a bodyweight exercise.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -17,8 +17,12 @@ pub const LONG_BREAK_DAYS: i64 = 14;
 /// Sessions with an exercise during which an easy rating makes a bigger jump, to
 /// find the right weight soon.
 pub const CALIBRATION: usize = 3;
-/// Plate sizes known to the app.
-pub const PLATE_SIZES: [u32; 6] = [10 * KG, 5 * KG, 2 * KG, KG, 500, 250];
+/// Plate sizes known to the app, biggest first.
+pub const PLATE_SIZES: [u32; 8] = [20 * KG, 15 * KG, 10 * KG, 5 * KG, 2 * KG, KG, 500, 250];
+/// The two barbells: squat, bench, deadlift and rows on the long one; curl and military
+/// on the short one.
+pub const LONG_BAR: &str = "lungo";
+pub const SHORT_BAR_ID: &str = "corto";
 /// Pause after a warm-up set.
 pub const RAMP_REST: u32 = 60;
 /// Seconds to do a set, for the estimated length of a session.
@@ -32,8 +36,8 @@ const LONE_STRENGTH_REST: u32 = 120;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Equipment {
-    /// A barbell weighing these grams.
-    Bar(u32),
+    /// A barbell of the house: [`LONG_BAR`] or [`SHORT_BAR_ID`].
+    Bar(&'static str),
     Dumbbells,
     /// One dumbbell, held with both hands.
     Dumbbell,
@@ -61,8 +65,8 @@ pub struct Info {
     pub how: &'static str,
 }
 
-const BAR: Equipment = Equipment::Bar(8 * KG);
-const SHORT_BAR: Equipment = Equipment::Bar(6 * KG);
+const BAR: Equipment = Equipment::Bar(LONG_BAR);
+const SHORT_BAR: Equipment = Equipment::Bar(SHORT_BAR_ID);
 
 pub const CATALOG: &[Info] = &[
     Info { id: "squat", name: "Squat", equipment: BAR, reps: (5, 5), per_leg: false, start: 25 * KG,
@@ -128,18 +132,18 @@ pub fn info(id: &str) -> &'static Info {
 
 impl Info {
     /// What is lifted in all, in grams (0 for the body alone).
-    pub fn total(&self, load: u32) -> u32 {
+    pub fn total(&self, bars: &[Bar], load: u32) -> u32 {
         match self.equipment {
-            Equipment::Bar(bar) => bar + 2 * load,
+            Equipment::Bar(id) => find_bar(bars, id).weight + 2 * load,
             Equipment::Dumbbells => 2 * load,
             Equipment::Dumbbell | Equipment::Body => load,
         }
     }
 
     /// "58 kg", "manubri da 12 kg", "corpo libero", "+4 kg"
-    pub fn weight(&self, load: u32) -> String {
+    pub fn weight(&self, bars: &[Bar], load: u32) -> String {
         match self.equipment {
-            Equipment::Bar(_) => format!("{} kg", kg(self.total(load))),
+            Equipment::Bar(_) => format!("{} kg", kg(self.total(bars, load))),
             Equipment::Dumbbells => format!("manubri da {} kg", kg(load)),
             Equipment::Dumbbell => format!("manubrio da {} kg", kg(load)),
             Equipment::Body if load == 0 => "corpo libero".into(),
@@ -153,9 +157,9 @@ impl Info {
     }
 
     /// "Squat 5×58 kg"
-    pub fn describe(&self, reps: u32, load: u32) -> String {
+    pub fn describe(&self, bars: &[Bar], reps: u32, load: u32) -> String {
         let space = if matches!(self.equipment, Equipment::Bar(_)) { "" } else { " " };
-        format!("{} {}×{space}{}", self.name, self.reps_text(reps), self.weight(load))
+        format!("{} {}×{space}{}", self.name, self.reps_text(reps), self.weight(bars, load))
     }
 
     fn is_strength(&self) -> bool {
@@ -186,11 +190,74 @@ pub struct Workout {
     pub blocks: Vec<Vec<Slot>>,
 }
 
-/// `count` plates of `size` grams.
+/// `count` plates of `size` grams, `thick` mm each.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Plates {
     pub size: u32,
     pub count: u32,
+    /// 0: not given (saved by an older version), see [`Plates::thickness`].
+    #[serde(default)]
+    pub thick: u32,
+}
+
+impl Plates {
+    pub fn new(size: u32, count: u32) -> Plates {
+        Plates { size, count, thick: typical_thickness(size) }
+    }
+
+    /// Millimetres taken on the bar.
+    pub fn thickness(&self) -> u32 {
+        if self.thick > 0 { self.thick } else { typical_thickness(self.size) }
+    }
+}
+
+/// Of a cast iron plate with a small hole, in mm: a start, to be measured.
+pub fn typical_thickness(size: u32) -> u32 {
+    match size {
+        20_000.. => 45,
+        15_000.. => 38,
+        10_000.. => 32,
+        5_000.. => 24,
+        2_000.. => 16,
+        1_000.. => 12,
+        500.. => 9,
+        _ => 7,
+    }
+}
+
+/// A barbell of the house.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Bar {
+    /// [`LONG_BAR`] or [`SHORT_BAR_ID`].
+    pub id: String,
+    /// Grams.
+    pub weight: u32,
+    /// Millimetres free for the plates on each side.
+    pub sleeve: u32,
+}
+
+impl Bar {
+    /// "Bilanciere lungo"
+    pub fn name(&self) -> String {
+        format!("Bilanciere {}", self.id)
+    }
+}
+
+pub fn default_bars() -> Vec<Bar> {
+    // sleeves: 10 + 5 + 5 + 2 + 2 + 1 kg fit on the long one, and nothing more
+    vec![
+        Bar { id: LONG_BAR.into(), weight: 8 * KG, sleeve: 130 },
+        Bar { id: SHORT_BAR_ID.into(), weight: 6 * KG, sleeve: 130 },
+    ]
+}
+
+/// The barbell `id`: as set, or as at the start.
+pub fn find_bar(bars: &[Bar], id: &str) -> Bar {
+    bars.iter()
+        .chain(&default_bars())
+        .find(|b| b.id == id)
+        .cloned()
+        .unwrap_or(Bar { id: id.into(), weight: 0, sleeve: u32::MAX })
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -199,6 +266,9 @@ pub struct Plan {
     /// Done in turns, one per session.
     pub workouts: Vec<Workout>,
     pub plates: Vec<Plates>,
+    /// Shared by everybody, like the plates.
+    #[serde(default = "default_bars")]
+    pub bars: Vec<Bar>,
     /// Sessions of a workout before proposing the next variant of an exercise.
     pub rotate_after: u32,
 }
@@ -338,9 +408,8 @@ impl Plan {
         Plan {
             warmup: vec!["100 Jumping jack".into(), "15 Squat senza pesi".into()],
             workouts: vec![a, b],
-            plates: [(10, 2), (5, 6), (2, 10), (1, 10)]
-                .map(|(size, count)| Plates { size: size * KG, count })
-                .to_vec(),
+            plates: [(10, 2), (5, 6), (2, 10), (1, 10)].map(|(size, count)| Plates::new(size * KG, count)).to_vec(),
+            bars: default_bars(),
             rotate_after: 6,
         }
     }
@@ -420,7 +489,7 @@ impl Plan {
             for slot in block {
                 let info = slot.info();
                 for &(reps, percent) in info.ramp {
-                    let load = ramp_load(&self.plates, info, slot.load, percent);
+                    let load = ramp_load(&self.plates, &self.bars, info, slot.load, percent);
                     out.push(record(slot, reps, load, true, RAMP_REST));
                 }
             }
@@ -446,9 +515,9 @@ impl Plan {
     /// The routine for the first session after a long break.
     pub fn light(&self) -> Plan {
         let mut plan = self.clone();
-        let plates = plan.plates.clone();
+        let (plates, bars) = (plan.plates.clone(), plan.bars.clone());
         for slot in plan.workouts.iter_mut().flat_map(|w| w.blocks.iter_mut().flatten()) {
-            lighten(slot, &plates);
+            lighten(slot, &plates, &bars);
         }
         plan
     }
@@ -473,11 +542,12 @@ fn record(slot: &Slot, reps: u32, load: u32, ramp: bool, rest: u32) -> SetRecord
 }
 
 /// Load of a warm-up set: `percent` of the weight of the sets, rounded down.
-fn ramp_load(plates: &[Plates], info: &Info, load: u32, percent: u32) -> u32 {
-    let Equipment::Bar(bar) = info.equipment else { return load * percent / 100 };
-    let total = info.total(load) * percent / 100;
-    let side = total.saturating_sub(bar) / 2;
-    *loadable(plates).range(..=side).next_back().unwrap_or(&0)
+fn ramp_load(plates: &[Plates], bars: &[Bar], info: &Info, load: u32, percent: u32) -> u32 {
+    let Equipment::Bar(id) = info.equipment else { return load * percent / 100 };
+    let bar = find_bar(bars, id);
+    let total = info.total(bars, load) * percent / 100;
+    let side = total.saturating_sub(bar.weight) / 2;
+    *loadable(plates, bar.sleeve).range(..=side).next_back().unwrap_or(&0)
 }
 
 /// Estimated seconds of a set and its pause.
@@ -499,11 +569,11 @@ pub fn seconds_left(sets: &[SetRecord], position: usize, warmed_up: bool) -> u32
 
 impl Session {
     /// Kilos moved: weight by repetitions, in grams.
-    pub fn volume(&self) -> u64 {
+    pub fn volume(&self, bars: &[Bar]) -> u64 {
         let set = |s: &SetRecord| {
             let info = info(&s.exercise);
             let reps = s.reps.unwrap_or(0) * if info.per_leg { 2 } else { 1 };
-            u64::from(info.total(s.load)) * u64::from(reps)
+            u64::from(info.total(bars, s.load)) * u64::from(reps)
         };
         self.sets.iter().map(set).sum()
     }
@@ -536,13 +606,13 @@ impl Session {
 
     /// What shows the progress of an exercise: the heaviest weight lifted (kilos),
     /// or for the body alone the repetitions of the sets.
-    pub fn best(&self, exercise: &str) -> Option<f64> {
+    pub fn best(&self, bars: &[Bar], exercise: &str) -> Option<f64> {
         let info = info(exercise);
         let done = || self.sets.iter().filter(|s| s.exercise == exercise && s.reps > Some(0));
         done().next()?;
         Some(match info.equipment {
             Equipment::Body => done().filter(|s| !s.ramp).map(|s| f64::from(s.reps.unwrap_or(0))).sum(),
-            Equipment::Bar(_) => f64::from(done().map(|s| info.total(s.load)).max()?) / f64::from(KG),
+            Equipment::Bar(_) => f64::from(done().map(|s| info.total(bars, s.load)).max()?) / f64::from(KG),
             Equipment::Dumbbells | Equipment::Dumbbell => f64::from(done().map(|s| s.load).max()?) / f64::from(KG),
         })
     }
@@ -584,45 +654,50 @@ impl Session {
 // ---------------------------------------------------------------------------
 // Plates
 
-/// Every weight that can be put on each side, with the plates available.
-pub fn loadable(plates: &[Plates]) -> BTreeSet<u32> {
-    let mut all = BTreeSet::from([0]);
-    for p in plates {
-        for _ in 0..p.count / 2 {
-            all.extend(all.clone().into_iter().map(|w| w + p.size));
+/// For every weight per side that the plates allow on a sleeve of `sleeve` mm, the
+/// thinnest way to make it: (mm, plates biggest first).
+fn ways(plates: &[Plates], sleeve: u32) -> BTreeMap<u32, (u32, Vec<u32>)> {
+    let mut pairs: Vec<(u32, u32)> = plates
+        .iter()
+        .flat_map(|p| std::iter::repeat_n((p.size, p.thickness()), (p.count / 2) as usize))
+        .collect();
+    pairs.sort_unstable_by(|a, b| b.cmp(a));
+    let mut all = BTreeMap::from([(0, (0, Vec::new()))]);
+    for (size, thick) in pairs {
+        let before: Vec<_> = all.iter().map(|(&w, (t, on))| (w + size, t + thick, on.clone())).collect();
+        for (w, t, mut on) in before {
+            if t <= sleeve && all.get(&w).is_none_or(|(best, _)| t < *best) {
+                on.push(size);
+                all.insert(w, (t, on));
+            }
         }
     }
     all
 }
 
-/// Plates for one side adding up to `side`, biggest first; `None` if impossible.
-pub fn load(plates: &[Plates], side: u32) -> Option<Vec<u32>> {
-    fn fill(sizes: &[(u32, u32)], left: u32, on: &mut Vec<u32>) -> bool {
-        if left == 0 {
-            return true;
-        }
-        let Some((&(size, pairs), rest)) = sizes.split_first() else { return false };
-        for n in (0..=pairs.min(left / size)).rev() {
-            let len = on.len();
-            on.extend(std::iter::repeat_n(size, n as usize));
-            if fill(rest, left - n * size, on) {
-                return true;
-            }
-            on.truncate(len);
-        }
-        false
-    }
-    let mut sizes: Vec<_> = plates.iter().map(|p| (p.size, p.count / 2)).collect();
-    sizes.sort_unstable_by(|a, b| b.cmp(a));
-    let mut on = Vec::new();
-    fill(&sizes, side, &mut on).then_some(on)
+/// Every weight that fits on each side of a bar with `sleeve` mm, with the plates available.
+pub fn loadable(plates: &[Plates], sleeve: u32) -> BTreeSet<u32> {
+    ways(plates, sleeve).into_keys().collect()
 }
 
-/// The next load up (or down): what the plates allow on a barbell, a kilo otherwise.
-pub fn step_load(plates: &[Plates], exercise: &str, load: u32, up: bool) -> u32 {
+/// Plates for one side adding up to `side`, biggest first, taking the least room;
+/// `None` if impossible.
+pub fn load(plates: &[Plates], sleeve: u32, side: u32) -> Option<Vec<u32>> {
+    ways(plates, sleeve).remove(&side).map(|(_, on)| on)
+}
+
+/// The most that fits on each side of `bar`, and how.
+pub fn most(plates: &[Plates], bar: &Bar) -> (u32, Vec<u32>) {
+    let ways = ways(plates, bar.sleeve);
+    let (&side, (_, on)) = ways.last_key_value().expect("0 is always there");
+    (side, on.clone())
+}
+
+/// The next load up (or down): what plates and bar allow on a barbell, a kilo otherwise.
+pub fn step_load(plates: &[Plates], bars: &[Bar], exercise: &str, load: u32, up: bool) -> u32 {
     match info(exercise).equipment {
-        Equipment::Bar(_) => {
-            let all = loadable(plates);
+        Equipment::Bar(id) => {
+            let all = loadable(plates, find_bar(bars, id).sleeve);
             let next = if up { all.range(load + 1..).next() } else { all.range(..load).next_back() };
             *next.unwrap_or(&load)
         }
@@ -633,16 +708,36 @@ pub fn step_load(plates: &[Plates], exercise: &str, load: u32, up: bool) -> u32 
     }
 }
 
-/// The biggest single pair of plates that, bought, makes `side` loadable.
-fn pair_to_buy(plates: &[Plates], side: u32) -> Option<u32> {
-    PLATE_SIZES.into_iter().find(|&size| load(&with_pair(plates, size), side).is_some())
+/// The biggest single pair of plates that, bought, makes `side` loadable: big plates
+/// also leave room on the bar.
+fn pair_to_buy(plates: &[Plates], sleeve: u32, side: u32) -> Option<u32> {
+    PLATE_SIZES.into_iter().find(|&size| load(&with_pair(plates, size), sleeve, side).is_some())
 }
 
 fn with_pair(plates: &[Plates], size: u32) -> Vec<Plates> {
     let mut plates = plates.to_vec();
     match plates.iter_mut().find(|p| p.size == size) {
         Some(p) => p.count += 2,
-        None => plates.push(Plates { size, count: 2 }),
+        None => plates.push(Plates::new(size, 2)),
+    }
+    plates
+}
+
+/// The plates left for `slot` while the other exercise of its block, on the other
+/// barbell, keeps its own on.
+fn free_plates(plan: &Plan, workout: usize, slot: &Slot) -> Vec<Plates> {
+    let mut plates = plan.plates.clone();
+    let Equipment::Bar(id) = slot.info().equipment else { return plates };
+    let block = plan.workouts[workout].blocks.iter().find(|b| b.iter().any(|s| s.exercise == slot.exercise));
+    let partner = block.into_iter().flatten().find(|s| {
+        matches!(s.info().equipment, Equipment::Bar(other) if other != id)
+    });
+    let Some(partner) = partner else { return plates };
+    let Equipment::Bar(other) = partner.info().equipment else { return plates };
+    for size in load(&plates, find_bar(&plan.bars, other).sleeve, partner.load).unwrap_or_default() {
+        if let Some(p) = plates.iter_mut().find(|p| p.size == size) {
+            p.count = p.count.saturating_sub(2);
+        }
     }
     plates
 }
@@ -707,12 +802,12 @@ fn streak(plan: &Plan, workout: usize, sessions: &[Session], exercise: &str) -> 
 }
 
 /// About 10% less (one repetition less for the body alone), back to the fewest repetitions.
-fn lighten(slot: &mut Slot, plates: &[Plates]) {
+fn lighten(slot: &mut Slot, plates: &[Plates], bars: &[Bar]) {
     let info = slot.info();
     match info.equipment {
-        Equipment::Bar(_) => {
-            let target = slot.load.saturating_sub(info.total(slot.load) / 20);
-            slot.load = loadable(plates)
+        Equipment::Bar(id) => {
+            let target = slot.load.saturating_sub(info.total(bars, slot.load) / 20);
+            slot.load = loadable(plates, find_bar(bars, id).sleeve)
                 .into_iter()
                 .filter(|&w| w < slot.load)
                 .min_by_key(|w| w.abs_diff(target))
@@ -733,7 +828,7 @@ fn lighten(slot: &mut Slot, plates: &[Plates]) {
 
 /// More repetitions up to the most, then more weight and back to the fewest.
 /// Returns the pair of plates to buy, if needed.
-fn heavier(slot: &mut Slot, plates: &mut Vec<Plates>) -> Option<u32> {
+fn heavier(slot: &mut Slot, plates: &mut Vec<Plates>, bars: &[Bar]) -> Option<u32> {
     let info = slot.info();
     if slot.reps < info.reps.1 {
         slot.reps += 1;
@@ -750,13 +845,14 @@ fn heavier(slot: &mut Slot, plates: &mut Vec<Plates>) -> Option<u32> {
     slot.reps = info.reps.0;
     let mut buy = None;
     slot.load = match info.equipment {
-        Equipment::Bar(_) => {
+        Equipment::Bar(id) => {
             // strength: 1 kg per side; the others: the smallest step the plates allow
+            let sleeve = find_bar(bars, id).sleeve;
             let least = if info.is_strength() { KG } else { 1 };
-            let next = loadable(plates).range(slot.load + least..=slot.load + 2 * KG).next().copied();
+            let next = loadable(plates, sleeve).range(slot.load + least..=slot.load + 2 * KG).next().copied();
             next.unwrap_or_else(|| {
                 let target = slot.load + KG;
-                if let Some(size) = pair_to_buy(plates, target) {
+                if let Some(size) = pair_to_buy(plates, sleeve, target) {
                     *plates = with_pair(plates, size);
                     buy = Some(size);
                 }
@@ -778,12 +874,12 @@ fn sessions_with(plan: &Plan, workout: usize, sessions: &[Session], exercise: &s
 
 /// A bigger step: about 5 kg more on a barbell, 2 kg on dumbbells, 2 repetitions on
 /// the body. False if not possible (no plates for it, most repetitions already).
-fn jump(slot: &mut Slot, plates: &[Plates]) -> bool {
+fn jump(slot: &mut Slot, plates: &[Plates], bars: &[Bar]) -> bool {
     let info = slot.info();
     let before = slot.clone();
     match info.equipment {
-        Equipment::Bar(_) => {
-            if let Some(&next) = loadable(plates).range(slot.load + 2 * KG + 500..).next() {
+        Equipment::Bar(id) => {
+            if let Some(&next) = loadable(plates, find_bar(bars, id).sleeve).range(slot.load + 2 * KG + 500..).next() {
                 slot.load = next;
             }
         }
@@ -793,8 +889,8 @@ fn jump(slot: &mut Slot, plates: &[Plates]) -> bool {
     *slot != before
 }
 
-fn describe(info: &Info, sets: u32, reps: u32, load: u32) -> String {
-    format!("{sets}×{} {}", info.reps_text(reps), info.weight(load))
+fn describe(bars: &[Bar], info: &Info, sets: u32, reps: u32, load: u32) -> String {
+    format!("{sets}×{} {}", info.reps_text(reps), info.weight(bars, load))
 }
 
 /// Changes to propose now, at most one per exercise of each workout. `declined`:
@@ -819,11 +915,11 @@ pub fn suggestions(plan: &Plan, sessions: &[Session], declined: &[String]) -> Ve
                     let change = if old.id == new.id {
                         format!(
                             "{} → {}",
-                            describe(old, slot.sets, slot.reps, slot.load),
-                            describe(new, new_slot.sets, new_slot.reps, new_slot.load)
+                            describe(&plan.bars, old, slot.sets, slot.reps, slot.load),
+                            describe(&plan.bars, new, new_slot.sets, new_slot.reps, new_slot.load)
                         )
                     } else {
-                        format!("{} → {} {}", old.name, new.name, describe(new, new_slot.sets, new_slot.reps, new_slot.load))
+                        format!("{} → {} {}", old.name, new.name, describe(&plan.bars, new, new_slot.sets, new_slot.reps, new_slot.load))
                     };
                     plan.workouts[w].blocks[b][i] = new_slot;
                     found.push(Suggestion { key, title, change, reason, buy, plan });
@@ -863,25 +959,28 @@ fn progress(plan: &Plan, workout: usize, sessions: &[Session], slot: &Slot) -> O
         return None;
     }
     let mut new = slot.clone();
-    let mut plates = plan.plates.clone();
+    // in turns with an exercise on the other bar: only the plates it leaves
+    let mut plates = free_plates(plan, workout, slot);
+    let bars = &plan.bars;
     let mut buy = None;
     let reason = match outcome {
         Outcome::Failed => {
-            lighten(&mut new, &plates);
+            lighten(&mut new, &plates, bars);
             format!("Non completato per {count} sedute di fila: scarica un po' e poi risali.")
         }
-        Outcome::Easy if sessions_with(plan, workout, sessions, &slot.exercise) <= CALIBRATION && jump(&mut new, &plates) => {
+        Outcome::Easy if sessions_with(plan, workout, sessions, &slot.exercise) <= CALIBRATION && jump(&mut new, &plates, bars) => {
             "Era facile, e sei ancora all'inizio: salto più grande per trovare in fretta il peso giusto.".to_string()
         }
         Outcome::Easy => {
-            buy = heavier(&mut new, &mut plates);
+            buy = heavier(&mut new, &mut plates, bars);
             "L'ultima volta era facile.".to_string()
         }
         _ => {
-            buy = heavier(&mut new, &mut plates);
+            buy = heavier(&mut new, &mut plates, bars);
             format!("Completato per {count} sedute di fila.")
         }
     };
+    let plates = buy.map_or_else(|| plan.plates.clone(), |size| with_pair(&plan.plates, size));
     if new.exercise != slot.exercise {
         let reason = format!("Ormai le padroneggi: è il momento delle {}.", new.info().name);
         return Some((new, None, plates, reason));
@@ -915,16 +1014,24 @@ mod tests {
     #[test]
     fn plates() {
         let plan = Plan::initial();
-        // per side: 10, three 5, five 2, five 1
-        assert_eq!(loadable(&plan.plates).last(), Some(&(40 * KG)));
-        assert!((0..=40).all(|w| load(&plan.plates, w * KG).is_some()));
-        assert_eq!(load(&plan.plates, 25 * KG).unwrap(), [10, 5, 5, 5].map(|w| w * KG));
-        assert_eq!(load(&plan.plates, 41 * KG), None);
-        // A: row and curl in turns, on two bars, fit together for a long time
-        assert!(load(&plan.plates, 30 * KG).is_some());
+        let long = find_bar(&plan.bars, LONG_BAR);
+        // per side: 10, three 5, five 2, five 1; all of them only with room for it
+        assert_eq!(loadable(&plan.plates, u32::MAX).last(), Some(&(40 * KG)));
+        assert!((0..=40).all(|w| load(&plan.plates, u32::MAX, w * KG).is_some()));
+        // what fits on the long bar: the most said, and the thinnest way
+        assert!(load(&plan.plates, long.sleeve, 25 * KG).is_some());
+        assert!([10, 5, 5, 2, 2, 1].map(|w| typical_thickness(w * KG)).iter().sum::<u32>() <= long.sleeve);
+        assert_eq!(load(&plan.plates, long.sleeve, 25 * KG).unwrap(), [10, 5, 5, 5].map(|w| w * KG));
+        assert_eq!(most(&plan.plates, &long).0, 27 * KG);
+        assert_eq!(load(&plan.plates, long.sleeve, 28 * KG), None);
+        // a 5 instead of 2 + 2 + 1: thinner
+        assert_eq!(load(&plan.plates, long.sleeve, 15 * KG).unwrap(), [10, 5].map(|w| w * KG));
         // greedy would take the 5 and fail
-        let odd = [Plates { size: 5 * KG, count: 2 }, Plates { size: 2 * KG, count: 6 }];
-        assert_eq!(load(&odd, 6 * KG).unwrap(), [2 * KG; 3]);
+        let odd = [Plates::new(5 * KG, 2), Plates::new(2 * KG, 6)];
+        assert_eq!(load(&odd, u32::MAX, 6 * KG).unwrap(), [2 * KG; 3]);
+        // measured plates
+        let thin = [Plates { size: 5 * KG, count: 8, thick: 10 }];
+        assert_eq!(most(&thin, &long).0, 20 * KG);
     }
 
     #[test]
@@ -1004,7 +1111,7 @@ mod tests {
         let all = suggestions(&pullups, &[b.clone(), b], &[]);
         assert_eq!(find(&all, "B:pullup").unwrap().change, "3×8 corpo libero → 3×3 +2 kg");
         // with half-kilo plates the step is smaller
-        plan.plates.push(Plates { size: 500, count: 2 });
+        plan.plates.push(Plates::new(500, 2));
         let all = suggestions(&plan, &[a.clone(), a], &[]);
         assert_eq!(find(&all, "A:bicep").unwrap().change, "3×12 26 kg → 3×10 27 kg");
         assert_eq!(find(&all, "A:squat").unwrap().change, "3×5 58 kg → 3×5 60 kg");
@@ -1013,12 +1120,48 @@ mod tests {
     #[test]
     fn plates_to_buy() {
         let mut plan = Plan::initial();
-        plan.workouts[0].blocks[0][0].load = 40 * KG;
+        // the long bar is full: two 20 kg plates make room
+        plan.workouts[0].blocks[0][0].load = 27 * KG;
         let a = session(&plan, 0, |_| ());
         let all = suggestions(&plan, &[a.clone(), a], &[]);
         let squat = find(&all, "A:squat").unwrap();
-        assert!(squat.buy.is_some());
-        assert!(load(&squat.plan.plates, 41 * KG).is_some());
+        assert_eq!(squat.buy, Some(20 * KG));
+        assert_eq!(squat.change, "3×5 62 kg → 3×5 64 kg");
+        assert!(load(&squat.plan.plates, 130, 28 * KG).is_some());
+        // row and curl in turns share the plates: the curl gets what the row leaves
+        let mut plan = Plan::initial();
+        plan.plates = vec![Plates::new(10 * KG, 2), Plates::new(5 * KG, 4), Plates::new(KG, 4)];
+        let block = &mut plan.workouts[0].blocks[2];
+        block[0].load = 20 * KG; // row: 10 + 5 + 5
+        (block[1].load, block[1].reps) = (6 * KG, 12); // curl: 5 + 1, then 7
+        let a = session(&plan, 0, |_| ());
+        let all = suggestions(&plan, &[a.clone(), a], &[]);
+        assert_eq!(find(&all, "A:bicep").unwrap().buy, Some(5 * KG));
+        // done alone, 5 + 1 + 1 would do
+        plan.workouts[0].blocks[2].remove(0);
+        let a = session(&plan, 0, |_| ());
+        assert_eq!(find(&suggestions(&plan, &[a.clone(), a], &[]), "A:bicep").unwrap().buy, None);
+    }
+
+    #[test]
+    fn workout_b_needs_no_plate_changes() {
+        // the bar of each exercise only gets lighter, or another bar is used
+        for plan in TEMPLATES.iter().map(|t| Plan::template(t.0)) {
+            for workout in &plan.workouts {
+                let mut last: BTreeMap<&str, u32> = BTreeMap::new();
+                for block in &workout.blocks {
+                    for slot in block {
+                        if let Equipment::Bar(id) = slot.info().equipment {
+                            if let Some(&before) = last.get(id) {
+                                assert!(slot.load <= before, "{}: {} after {before}", workout.name, slot.exercise);
+                            }
+                            last.insert(id, slot.load);
+                        }
+                    }
+                    assert!(block.len() < 2 || !same_bar(&block[0], &block[1]));
+                }
+            }
+        }
     }
 
     #[test]
@@ -1077,8 +1220,8 @@ mod tests {
             for slot in plan.workouts.iter().flat_map(|w| w.blocks.iter().flatten()) {
                 assert_ne!(slot.info(), &UNKNOWN, "{id}: {}", slot.exercise);
                 // what the plates allow
-                if let Equipment::Bar(_) = slot.info().equipment {
-                    assert!(load(&plan.plates, slot.load).is_some());
+                if let Equipment::Bar(id) = slot.info().equipment {
+                    assert!(load(&plan.plates, find_bar(&plan.bars, id).sleeve, slot.load).is_some());
                 }
             }
         }
@@ -1090,8 +1233,8 @@ mod tests {
         for s in young.workouts.iter().flat_map(|w| w.blocks.iter().flatten()) {
             assert!(!matches!(s.info().equipment, Equipment::Bar(_)) && !s.info().is_strength(), "{}", s.exercise);
         }
-        assert_eq!(info("goblet").weight(6 * KG), "manubrio da 6 kg");
-        assert_eq!(info("goblet").total(6 * KG), 6 * KG);
+        assert_eq!(info("goblet").weight(&[], 6 * KG), "manubrio da 6 kg");
+        assert_eq!(info("goblet").total(&[], 6 * KG), 6 * KG);
     }
 
     #[test]
@@ -1128,7 +1271,7 @@ mod tests {
         let plan = Plan::initial();
         // squat only: warm-up 5×28 and 3×42, then 3×5×58
         let squat = session(&plan, 0, |s| if s.exercise != "squat" { s.reps = None });
-        assert_eq!(squat.volume(), (5 * 28 + 3 * 42 + 15 * 58) * 1000);
+        assert_eq!(squat.volume(&plan.bars), (5 * 28 + 3 * 42 + 15 * 58) * 1000);
         assert_eq!(kg(58 * KG), "58");
         assert_eq!(kg(10_500), "10,5");
         assert_eq!(clock(450), "7:30");

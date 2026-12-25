@@ -166,7 +166,7 @@ try {
             await has('mancano circa 35 min');
             await has('riscaldamento 1 di 2');
             await has('5×28 kg');
-            await has('10 per lato · bilanciere da 8 kg');
+            await has('10 per lato · bilanciere lungo da 8 kg');
             await tap('Ripetizioni: meno');
             await tap('Kg per lato: più');
             await has('4×30 kg');
@@ -218,9 +218,9 @@ try {
             const feel = JSON.parse(query('SELECT feel FROM sessions')[0].feel);
             assert(feel.length === 2 && feel[0].exercise === 'squat' && feel[0].rating === 'easy'
                 && feel[1].rating === 'hard', `feel: ${JSON.stringify(feel)}`);
-            // easy at the start: a bigger jump, after one session
-            await has('Era facile, e sei ancora all');
-            await has('3×5 58 kg → 3×5 64 kg');
+            // easy: proposed after one session; no bigger jump, the long bar is nearly full
+            await has("L'ultima volta era facile.");
+            await has('3×5 58 kg → 3×5 60 kg');
             await waitFor('offline copy', () => js(`caches.open('gym').then((c) => c.keys()).then((k) =>
                 ['.wasm', '.js', '.css'].every((e) => k.some((r) => r.url.includes('/pkg/') && r.url.endsWith(e))))`));
             await stopServer();
@@ -284,15 +284,21 @@ try {
             await shot('8-progressi-scuro');
             await tap('Scheda');
             await shot('9-scheda');
-            await tap('Dischi da 0,5 kg: più');
-            await tap('Dischi da 0,5 kg: più');
             await tap('Seduta A Squat, pausa: più');
-            await shot('10-dischi');
             await tap('Salva scheda');
-            await waitFor('plan saved', () => {
-                const plan = planOf('Marco');
-                return plan.workouts[0].blocks[0][0].rest === 165 && plan.plates.some((p) => p.size === 500 && p.count === 2);
-            });
+            await waitFor('plan saved', () => planOf('Marco').workouts[0].blocks[0][0].rest === 165);
+            await waitFor('save bar gone', () => js(`!document.querySelector('.save')`));
+            await tap('Attrezzi');
+            await has('Ci stanno fino a 27 kg per lato (10 + 5 + 5 + 5 + 2): 62 kg in tutto.');
+            await tap('Dischi da 0,5 kg: più');
+            await tap('Dischi da 0,5 kg: più');
+            await tap('Bilanciere lungo, spazio per lato: più');
+            await has('Ci stanno fino a 28 kg per lato');
+            await shot('10-attrezzi');
+            await tap('Salva attrezzi');
+            const setting = (key) => JSON.parse(query(`SELECT json FROM settings WHERE key = '${key}'`)[0]?.json ?? 'null');
+            await waitFor('gear saved', () => setting('bars')?.[0].sleeve === 135
+                && setting('plates').some((p) => p.size === 500 && p.count === 2 && p.thick === 9));
             await waitFor('save bar gone', () => js(`!document.querySelector('.save')`));
         },
         async 'una persona in più, con i suoi dati'() {
@@ -326,7 +332,9 @@ try {
             // the plates are of the house
             await tap('Scheda');
             await has('Goblet squat');
-            assert(await js(`document.querySelector('[aria-label="Dischi da 0,5 kg"] span').textContent`) === '2', 'plates');
+            await tap('Attrezzi');
+            await has('Bilanciere lungo');
+            assert(await js(`document.querySelector('[aria-label="Dischi da 0,5 kg"] span').textContent`) === '2 dischi', 'plates');
             assert(query("SELECT COUNT(*) AS n FROM profiles")[0].n === 2, 'profiles');
             // back to Marco: his sessions are there
             await tap('Allenamento');

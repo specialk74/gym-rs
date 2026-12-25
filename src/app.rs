@@ -10,8 +10,9 @@ use serde::{Deserialize, Serialize};
 use crate::api::{create_profile, delete_session, get_data, save_plan, save_session};
 use crate::device;
 use crate::model::{
-    CATALOG, Data, Equipment, Feel, Info, KG, LONG_BREAK_DAYS, PLATE_SIZES, Plan, Plates, Rating,
-    Session, SetRecord, TEMPLATES, clock, info, kg, load, minutes, seconds_left, step_load, suggestions,
+    Bar, CATALOG, Data, Equipment, Feel, Info, KG, LONG_BREAK_DAYS, PLATE_SIZES, Plan, Plates, Rating,
+    Session, SetRecord, TEMPLATES, clock, find_bar, info, kg, load, minutes, most, seconds_left, step_load,
+    suggestions, typical_thickness,
 };
 
 const DAY: i64 = 86_400;
@@ -78,6 +79,7 @@ enum Tab {
     History,
     Progress,
     Routine,
+    Gear,
 }
 
 #[derive(Clone, Copy)]
@@ -385,6 +387,7 @@ pub fn App() -> impl IntoView {
                 Tab::History => view! { <History/> }.into_any(),
                 Tab::Progress => view! { <Progress/> }.into_any(),
                 Tab::Routine => view! { <Routine/> }.into_any(),
+                Tab::Gear => view! { <GearPage/> }.into_any(),
             }}
         </main>
         <nav>
@@ -392,6 +395,7 @@ pub fn App() -> impl IntoView {
             {tab_button(Tab::History, "Storico")}
             {tab_button(Tab::Progress, "Progressi")}
             {tab_button(Tab::Routine, "Scheda")}
+            {tab_button(Tab::Gear, "Attrezzi")}
         </nav>
     }
 }
@@ -474,11 +478,11 @@ fn Who() -> impl IntoView {
 // Pieces used in several pages
 
 /// "10 + 5 + 5", or a warning if the plates are not enough.
-fn plates_text(plates: &[Plates], side: u32) -> String {
-    match load(plates, side) {
+fn plates_text(plates: &[Plates], bar: &Bar, side: u32) -> String {
+    match load(plates, bar.sleeve, side) {
         Some(on) if on.is_empty() => "solo bilanciere".into(),
         Some(on) => on.into_iter().map(kg).collect::<Vec<_>>().join(" + "),
-        None => "i tuoi dischi non bastano".into(),
+        None => "non ci sta: dischi o spazio sul bilanciere non bastano".into(),
     }
 }
 
@@ -498,12 +502,12 @@ fn Stepper(
     }
 }
 
-fn volume_text(session: &Session) -> String {
-    format!("{} kg sollevati", session.volume() / u64::from(KG))
+fn volume_text(bars: &[Bar], session: &Session) -> String {
+    format!("{} kg sollevati", session.volume(bars) / u64::from(KG))
 }
 
 /// Sets of an exercise in a session: "5×38, 5×48, 5×58 kg".
-fn sets_text(session: &Session, exercise: &str) -> String {
+fn sets_text(bars: &[Bar], session: &Session, exercise: &str) -> String {
     let info = info(exercise);
     let done: Vec<_> = session
         .sets
@@ -512,7 +516,7 @@ fn sets_text(session: &Session, exercise: &str) -> String {
         .filter_map(|s| {
             let reps = s.reps?;
             Some(match info.equipment {
-                Equipment::Bar(_) => format!("{reps}×{}", kg(info.total(s.load))),
+                Equipment::Bar(_) => format!("{reps}×{}", kg(info.total(bars, s.load))),
                 Equipment::Dumbbells | Equipment::Dumbbell => format!("{reps}×{}", kg(s.load)),
                 Equipment::Body if s.load == 0 => reps.to_string(),
                 Equipment::Body => format!("{reps}×+{}", kg(s.load)),
@@ -528,19 +532,22 @@ fn sets_text(session: &Session, exercise: &str) -> String {
 }
 
 /// "10 + 5 + 5 per lato", "manubri da 12 kg", "corpo libero"
-fn load_text(plates: &[Plates], info: &Info, load: u32) -> String {
+fn load_text(plates: &[Plates], bars: &[Bar], info: &Info, load: u32) -> String {
     match info.equipment {
-        Equipment::Bar(bar) => format!("{} per lato · bilanciere da {} kg", plates_text(plates, load), kg(bar)),
-        _ => info.weight(load),
+        Equipment::Bar(id) => {
+            let bar = find_bar(bars, id);
+            format!("{} per lato · {} da {} kg", plates_text(plates, &bar, load), bar.name().to_lowercase(), kg(bar.weight))
+        }
+        _ => info.weight(bars, load),
     }
 }
 
 /// The weight with its unit, big: "58 kg", "12 kg", "+2 kg", "corpo libero".
-fn hero_weight(info: &Info, load: u32) -> String {
+fn hero_weight(bars: &[Bar], info: &Info, load: u32) -> String {
     match info.equipment {
-        Equipment::Bar(_) => format!("{} kg", kg(info.total(load))),
+        Equipment::Bar(_) => format!("{} kg", kg(info.total(bars, load))),
         Equipment::Dumbbells | Equipment::Dumbbell => format!("{} kg", kg(load)),
-        Equipment::Body => info.weight(load),
+        Equipment::Body => info.weight(bars, load),
     }
 }
 
@@ -790,8 +797,9 @@ fn set_position(sets: &[SetRecord], position: usize) -> String {
     format!("{kind} {n} di {}", same.len())
 }
 
-fn plates_now(ctx: Ctx) -> Vec<Plates> {
-    ctx.data.with_untracked(|d| d.as_ref().map(|d| d.plan.plates.clone()).unwrap_or_default())
+/// The plates and barbells of the house.
+fn gear_now(ctx: Ctx) -> (Vec<Plates>, Vec<Bar>) {
+    ctx.data.with_untracked(|d| d.as_ref().map(|d| (d.plan.plates.clone(), d.plan.bars.clone())).unwrap_or_default())
 }
 
 #[component]
@@ -800,11 +808,11 @@ fn CurrentSet(position: usize) -> impl IntoView {
     let Some(active) = ctx.active.get_untracked() else { return ().into_any() };
     let set = active.sets[position].clone();
     let info = info(&set.exercise);
-    let plates = StoredValue::new(plates_now(ctx));
+    let gear = StoredValue::new(gear_now(ctx));
     let done = active.sets.iter().filter(|s| s.reps.is_some()).count();
     let next = active.sets.get(position + 1).map(|n| {
         let rest = if set.rest > 0 { format!("pausa {}, poi ", clock(set.rest.into())) } else { String::new() };
-        format!("Dopo: {rest}{}", crate::model::info(&n.exercise).describe(n.target_reps, n.load))
+        format!("Dopo: {rest}{}", gear.with_value(|(_, bars)| crate::model::info(&n.exercise).describe(bars, n.target_reps, n.load)))
     });
 
     let reps = RwSignal::new(set.target_reps);
@@ -814,7 +822,7 @@ fn CurrentSet(position: usize) -> impl IntoView {
     let change_load = move |up| {
         ctx.edit(|a| {
             let set = &mut a.sets[position];
-            set.load = plates.with_value(|p| step_load(p, &set.exercise, set.load, up));
+            set.load = gear.with_value(|(p, bars)| step_load(p, bars, &set.exercise, set.load, up));
         });
     };
     view! {
@@ -830,10 +838,10 @@ fn CurrentSet(position: usize) -> impl IntoView {
         <p class="quiet">{set_position(&active.sets, position)}</p>
         <p class="hero">
             {move || reps.get()}<small>{if info.per_leg { " per gamba" } else { "" }}</small>
-            "×"{move || hero_weight(info, load())}
+            "×"{move || gear.with_value(|(_, bars)| hero_weight(bars, info, load()))}
         </p>
         <section class="card">
-            <p class="plates">{move || plates.with_value(|p| load_text(p, info, load()))}</p>
+            <p class="plates">{move || gear.with_value(|(p, bars)| load_text(p, bars, info, load()))}</p>
             <p class="quiet">{info.how}</p>
         </section>
         <div class="row">
@@ -867,7 +875,7 @@ fn CurrentSet(position: usize) -> impl IntoView {
 fn Rest() -> impl IntoView {
     let ctx = ctx();
     let Some(active) = ctx.active.get_untracked() else { return ().into_any() };
-    let plates = plates_now(ctx);
+    let (plates, bars) = gear_now(ctx);
     let next = active.sets.get(active.position).cloned();
     // seconds left, rounded up; negative after the end
     let left = Memo::new(move |_| {
@@ -887,8 +895,8 @@ fn Rest() -> impl IntoView {
             view! {
                 <section class="card">
                     <p class="quiet">{format!("Ora: {}", set_position(&active.sets, active.position))}</p>
-                    <h2>{info.describe(n.target_reps, n.load)}</h2>
-                    <p class="plates">{load_text(&plates, info, n.load)}</p>
+                    <h2>{info.describe(&bars, n.target_reps, n.load)}</h2>
+                    <p class="plates">{load_text(&plates, &bars, info, n.load)}</p>
                 </section>
             }
         })}
@@ -995,7 +1003,7 @@ fn History() -> impl IntoView {
     view! {
         <h1>"Storico"</h1>
         {move || {
-            let sessions = ctx.data.get().map(|d| d.sessions).unwrap_or_default();
+            let (sessions, bars) = ctx.data.get().map(|d| (d.sessions, d.plan.bars)).unwrap_or_default();
             if sessions.is_empty() {
                 return view! { <p class="quiet">"Qui troverai gli allenamenti fatti."</p> }.into_any();
             }
@@ -1011,7 +1019,7 @@ fn History() -> impl IntoView {
                                     "Seduta {} · {} min · {}{}{}",
                                     s.workout,
                                     (s.ended_at - s.started_at) / 60,
-                                    volume_text(&s),
+                                    volume_text(&bars, &s),
                                     if s.light { " · leggera" } else { "" },
                                     if waiting { " · da inviare" } else { "" },
                                 )}
@@ -1021,7 +1029,7 @@ fn History() -> impl IntoView {
                             {s.exercises().into_iter().map(|e| view! {
                                 <dt>{info(e).name}</dt>
                                 <dd>
-                                    {sets_text(&s, e)}
+                                    {sets_text(&bars, &s, e)}
                                     {s.minutes_on(e).map(|m| view! { <span class="quiet">{format!(" · {m} min")}</span> })}
                                     {s.rating(e).map(|r| view! { <span class="quiet">{format!(" · {}", r.label().to_lowercase())}</span> })}
                                 </dd>
@@ -1054,7 +1062,7 @@ fn Progress() -> impl IntoView {
             let sessions = d.as_ref().map(|d| d.sessions.as_slice()).unwrap_or_default();
             CATALOG
                 .iter()
-                .filter(|i| sessions.iter().any(|s| s.best(i.id).is_some()))
+                .filter(|i| sessions.iter().any(|s| s.best(&[], i.id).is_some()))
                 .map(|i| i.id)
                 .collect::<Vec<_>>()
         })
@@ -1077,10 +1085,10 @@ fn Progress() -> impl IntoView {
                 return view! { <p class="quiet">"Ancora nessuna serie registrata."</p> }.into_any();
             };
             let info = info(exercise);
-            let sessions = ctx.data.get().map(|d| d.sessions).unwrap_or_default();
+            let (sessions, bars) = ctx.data.get().map(|d| (d.sessions, d.plan.bars)).unwrap_or_default();
             // (time, value), oldest first
             let points: Vec<_> = sessions.iter().rev()
-                .filter_map(|s| Some((s.started_at, s.best(exercise)?)))
+                .filter_map(|s| Some((s.started_at, s.best(&bars, exercise)?)))
                 .collect();
             let (title, unit) = match info.equipment {
                 Equipment::Body => ("Ripetizioni per allenamento", "ripetizioni"),
@@ -1094,9 +1102,9 @@ fn Progress() -> impl IntoView {
                 </section>
                 <h2>"Serie fatte"</h2>
                 <dl class="card">
-                    {sessions.iter().filter(|s| s.best(exercise).is_some()).map(|s| view! {
+                    {sessions.iter().filter(|s| s.best(&bars, exercise).is_some()).map(|s| view! {
                         <dt>{device::date(s.started_at, false)}</dt>
-                        <dd>{sets_text(s, exercise)}</dd>
+                        <dd>{sets_text(&bars, s, exercise)}</dd>
                     }).collect_view()}
                 </dl>
             }.into_any()
@@ -1176,6 +1184,9 @@ fn Chart(points: Vec<(i64, f64)>, unit: &'static str) -> impl IntoView {
 // ---------------------------------------------------------------------------
 // Routine
 
+/// A change to an exercise of the routine, knowing plates and barbells.
+type SlotEdit<'a> = dyn Fn(&mut crate::model::Slot, &[Plates], &[Bar]) + 'a;
+
 #[component]
 fn Routine() -> impl IntoView {
     let ctx = ctx();
@@ -1193,10 +1204,10 @@ fn Routine() -> impl IntoView {
             let slots = block.iter().enumerate().map(|(i, slot)| {
                 let info = slot.info();
                 let at = move |d: &Plan| d.workouts[w].blocks[b][i].clone();
-                let edit = move |f: &dyn Fn(&mut crate::model::Slot, &[Plates])| {
+                let edit = move |f: &SlotEdit<'_>| {
                     draft.update(|d| {
-                        let plates = d.plates.clone();
-                        f(&mut d.workouts[w].blocks[b][i], &plates);
+                        let (plates, bars) = (d.plates.clone(), d.bars.clone());
+                        f(&mut d.workouts[w].blocks[b][i], &plates, &bars);
                     });
                 };
                 let label = |what: &str| format!("Seduta {} {}, {what}", workout.name, info.name);
@@ -1205,7 +1216,7 @@ fn Routine() -> impl IntoView {
                     <div class="set">
                         <p>
                             <strong>{info.name}</strong>" "
-                            <span class="quiet">{move || draft.with(|d| hero_weight(info, at(d).load))}</span>
+                            <span class="quiet">{move || draft.with(|d| hero_weight(&d.bars, info, at(d).load))}</span>
                         </p>
                         {(!others.is_empty()).then(|| view! {
                             <p class="quiet small">{format!("A turno con: {}", others.join(", "))}</p>
@@ -1214,12 +1225,12 @@ fn Routine() -> impl IntoView {
                             <Stepper
                                 label=label("serie")
                                 value=Signal::derive(move || format!("{} serie", draft.with(|d| at(d).sets)))
-                                change=move |up| edit(&|s, _| s.sets = if up { s.sets + 1 } else { (s.sets - 1).max(1) })
+                                change=move |up| edit(&|s, _, _| s.sets = if up { s.sets + 1 } else { (s.sets - 1).max(1) })
                             />
                             <Stepper
                                 label=label("ripetizioni")
                                 value=Signal::derive(move || format!("{} rip.", draft.with(|d| at(d).reps)))
-                                change=move |up| edit(&|s, _| s.reps = if up { s.reps + 1 } else { (s.reps - 1).max(1) })
+                                change=move |up| edit(&|s, _, _| s.reps = if up { s.reps + 1 } else { (s.reps - 1).max(1) })
                             />
                             <Stepper
                                 label=label(load_label(info))
@@ -1231,12 +1242,12 @@ fn Routine() -> impl IntoView {
                                         Equipment::Body => format!("+{} kg", kg(load)),
                                     }
                                 })
-                                change=move |up| edit(&|s, plates| s.load = step_load(plates, &s.exercise, s.load, up))
+                                change=move |up| edit(&|s, plates, bars| s.load = step_load(plates, bars, &s.exercise, s.load, up))
                             />
                             <Stepper
                                 label=label("pausa")
                                 value=Signal::derive(move || clock(draft.with(|d| at(d).rest).into()))
-                                change=move |up| edit(&|s, _| s.rest = if up { s.rest + 15 } else { s.rest.saturating_sub(15).max(30) })
+                                change=move |up| edit(&|s, _, _| s.rest = if up { s.rest + 15 } else { s.rest.saturating_sub(15).max(30) })
                             />
                         </div>
                     </div>
@@ -1260,33 +1271,127 @@ fn Routine() -> impl IntoView {
         <h1>"Scheda"</h1>
         <p class="quiet">"Le sedute si alternano. Le modifiche valgono dal prossimo allenamento."</p>
         {workouts}
-        <section class="card">
-            <h2>"I tuoi dischi"</h2>
-            <p class="quiet">"Contano a coppie, uno per lato."</p>
-            {PLATE_SIZES.into_iter().map(|size| view! {
-                <div class="row">
-                    <span>{format!("Da {} kg", kg(size))}</span>
-                    <Stepper
-                        label=format!("Dischi da {} kg", kg(size))
-                        value=Signal::derive(move || draft.with(|d| {
-                            d.plates.iter().find(|p| p.size == size).map_or(0, |p| p.count)
-                        }).to_string())
-                        change=move |up| draft.update(|d| {
-                            match d.plates.iter_mut().find(|p| p.size == size) {
-                                Some(p) => p.count = if up { p.count + 1 } else { p.count.saturating_sub(1) },
-                                None if up => d.plates.push(Plates { size, count: 1 }),
-                                None => {}
-                            }
-                        })
-                    />
-                </div>
-            }).collect_view()}
-        </section>
+        <p class="quiet">"Dischi e bilancieri sono nella pagina Attrezzi."</p>
         <p class="quiet small center">{format!("Gym v{}", crate::VERSION)}</p>
         {move || changed().then(|| view! {
             <div class="save">
                 <button on:click=move |_| draft.set(saved.get_value())>"Annulla"</button>
                 <button class="primary" on:click=move |_| ctx.change_plan(draft.get_untracked())>"Salva scheda"</button>
+            </div>
+        })}
+    }
+    .into_any()
+}
+
+// ---------------------------------------------------------------------------
+// Gear
+
+/// Plates and barbells of the house, shared by everybody: what fits on each bar.
+#[component]
+fn GearPage() -> impl IntoView {
+    let ctx = ctx();
+    let Some(plan) = ctx.data.with(|d| d.as_ref().map(|d| d.plan.clone())) else {
+        return view! { <h1>"Attrezzi"</h1><p class="quiet">"Carico…"</p> }.into_any();
+    };
+    let gear = |p: &Plan| (p.plates.clone(), p.bars.clone());
+    let saved = StoredValue::new(gear(&plan));
+    let draft = RwSignal::new(gear(&plan));
+    let changed = move || {
+        let now = ctx.data.with(|d| d.as_ref().map(|d| gear(&d.plan)));
+        now.is_some_and(|now| draft.with(|d| *d != now))
+    };
+    let save = move |_| {
+        let Some(mut plan) = ctx.data.get_untracked().map(|d| d.plan) else { return };
+        (plan.plates, plan.bars) = draft.get_untracked();
+        ctx.change_plan(plan);
+    };
+    let bars = plan.bars.iter().enumerate().map(|(i, bar)| {
+        let name = bar.name();
+        let edit = move |f: &dyn Fn(&mut Bar)| draft.update(|(_, bars)| f(&mut bars[i]));
+        let fits = move || draft.with(|(plates, bars)| {
+            let (side, on) = most(plates, &bars[i]);
+            let how = if on.is_empty() { String::new() } else {
+                format!(" ({})", on.into_iter().map(kg).collect::<Vec<_>>().join(" + "))
+            };
+            format!("Ci stanno fino a {} kg per lato{how}: {} kg in tutto.", kg(side), kg(bars[i].weight + 2 * side))
+        });
+        view! {
+            <section class="card">
+                <h2>{name.clone()}</h2>
+                <div class="row">
+                    <span>"Peso"</span>
+                    <Stepper
+                        label=format!("{name}, peso")
+                        value=Signal::derive(move || format!("{} kg", draft.with(|(_, b)| kg(b[i].weight))))
+                        change=move |up| edit(&|b| b.weight = if up { b.weight + 500 } else { b.weight.saturating_sub(500) })
+                    />
+                </div>
+                <div class="row">
+                    <span>"Spazio per lato"</span>
+                    <Stepper
+                        label=format!("{name}, spazio per lato")
+                        value=Signal::derive(move || format!("{} mm", draft.with(|(_, b)| b[i].sleeve)))
+                        change=move |up| edit(&|b| b.sleeve = if up { b.sleeve + 5 } else { b.sleeve.saturating_sub(5) })
+                    />
+                </div>
+                <p class="quiet small">{fits}</p>
+            </section>
+        }
+    }).collect_view();
+    let plates = PLATE_SIZES.into_iter().map(|size| {
+        let get = move |f: &dyn Fn(&Plates) -> u32| draft.with(|(plates, _)| plates.iter().find(|p| p.size == size).map_or(0, f));
+        let edit = move |f: &dyn Fn(&mut Plates)| draft.update(|(plates, _)| {
+            if !plates.iter().any(|p| p.size == size) {
+                plates.push(Plates::new(size, 0));
+                plates.sort_by_key(|p| std::cmp::Reverse(p.size));
+            }
+            if let Some(p) = plates.iter_mut().find(|p| p.size == size) {
+                f(p);
+            }
+        });
+        view! {
+            <div class="set">
+                <p><strong>{format!("Da {} kg", kg(size))}</strong></p>
+                <div class="grid2">
+                    <Stepper
+                        label=format!("Dischi da {} kg", kg(size))
+                        value=Signal::derive(move || format!("{} dischi", get(&|p| p.count)))
+                        change=move |up| edit(&|p| p.count = if up { p.count + 1 } else { p.count.saturating_sub(1) })
+                    />
+                    <Stepper
+                        label=format!("Spessore dei dischi da {} kg", kg(size))
+                        value=Signal::derive(move || {
+                            let thick = get(&|p| p.thickness());
+                            format!("{} mm", if thick == 0 { typical_thickness(size) } else { thick })
+                        })
+                        change=move |up| edit(&|p| {
+                            let thick = p.thickness();
+                            p.thick = if up { thick + 1 } else { thick.saturating_sub(1).max(1) };
+                        })
+                    />
+                </div>
+            </div>
+        }
+    }).collect_view();
+    view! {
+        <h1>"Attrezzi"</h1>
+        <p class="quiet">
+            "In comune per tutti. Le proposte usano solo i pesi che entrano davvero sul bilanciere, "
+            "e se servono dischi nuovi ti dicono quali comprare."
+        </p>
+        {bars}
+        <section class="card">
+            <h2>"Dischi"</h2>
+            <p class="quiet small">
+                "Contano a coppie, uno per lato. Spessori iniziali tipici dei dischi in ghisa: "
+                "misurali e correggili, così il conto dello spazio è giusto."
+            </p>
+            {plates}
+        </section>
+        {move || changed().then(|| view! {
+            <div class="save">
+                <button on:click=move |_| draft.set(saved.get_value())>"Annulla"</button>
+                <button class="primary" on:click=save>"Salva attrezzi"</button>
             </div>
         })}
     }
