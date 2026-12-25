@@ -18,8 +18,16 @@ Due sedute a corpo intero che si alternano (A, B, A, B…, qualunque sia il gior
 | Seduta A | Seduta B |
 |---|---|
 | Squat: 2 di riscaldamento + 3×5 | Deadlift: 2 di riscaldamento + 2×5 |
-| Bench + Rematore, alternati: 3×5 e 3×8 | Military + Trazioni negative, alternati: 3×8 e 3×3 |
-| Bicep 3×10 (a turno con Curl manubri, Hammer curl) | Affondi 3×10 (a turno con Stacco rumeno, Split squat bulgaro) + Rematore inverso 2×8, alternati |
+| Bench: 1 di riscaldamento + 3×5 | Military + Trazioni negative, alternati: 3×8 e 3×3 |
+| Rematore + Bicep, alternati: 3×8 e 3×10 (Bicep a turno con Curl manubri, Hammer curl) | Affondi 3×10 (a turno con Stacco rumeno, Split squat bulgaro) + Rematore inverso 2×8, alternati |
+
+Mai due esercizi alternati sullo stesso bilanciere: nella A il bilanciere da 8 kg passa da Squat a
+Bench a Rematore togliendo solo dischi (25, 20, 15 kg per lato), il Bicep è sull'altro bilanciere.
+Una scheda salvata prima con due esercizi alternati sullo stesso bilanciere viene sistemata
+all'apertura: il secondo va in coppia con l'esercizio successivo fatto da solo.
+
+Durante la seduta, in alto: tempo dall'inizio e circa quanto manca (45 secondi a serie, il doppio se
+per gamba, più le pause). Di ogni serie si salva l'ora; nello storico ci sono i minuti per esercizio.
 
 ## Più persone
 

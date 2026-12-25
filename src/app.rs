@@ -11,7 +11,7 @@ use crate::api::{create_profile, delete_session, get_data, save_plan, save_sessi
 use crate::device;
 use crate::model::{
     CATALOG, Data, Equipment, Feel, Info, KG, LONG_BREAK_DAYS, PLATE_SIZES, Plan, Plates, Rating,
-    Session, SetRecord, TEMPLATES, clock, info, kg, load, minutes, step_load, suggestions,
+    Session, SetRecord, TEMPLATES, clock, info, kg, load, minutes, seconds_left, step_load, suggestions,
 };
 
 const DAY: i64 = 86_400;
@@ -228,6 +228,7 @@ impl Ctx {
         self.edit(|a| {
             let Some(set) = a.sets.get_mut(a.position) else { return };
             set.reps = reps;
+            set.at = reps.map(|_| device::now() / 1000);
             let rest = set.rest;
             a.position += 1;
             if a.position < a.sets.len() && rest > 0 && reps.is_some() {
@@ -307,11 +308,11 @@ pub fn App() -> impl IntoView {
         set_interval(
             move || {
                 let now = device::now();
-                let resting = ctx.active.with_untracked(|a| a.as_ref().and_then(|a| {
+                let Some(resting) = ctx.active.with_untracked(|a| a.as_ref().map(|a| {
                     a.rest_until.map(|until| (until, a.alarm_done))
-                }));
-                let Some((until, alarm_done)) = resting else { return };
+                })) else { return };
                 ctx.now.set(now);
+                let Some((until, alarm_done)) = resting else { return };
                 if now >= until && !alarm_done {
                     device::alarm();
                     ctx.edit(|a| a.alarm_done = true);
@@ -576,13 +577,50 @@ fn Workout() -> impl IntoView {
             Some(_) => Step::Over,
         })
     });
-    move || match step.get() {
+    let in_session = move || !matches!(step.get(), Step::Loading | Step::Idle);
+    view! {
+        <Show when=in_session><SessionClock/></Show>
+        {move || match step.get() {
         Step::Loading => view! { <p class="quiet">"Carico…"</p> }.into_any(),
         Step::Idle => view! { <Idle/> }.into_any(),
         Step::Warmup => view! { <Warmup/> }.into_any(),
         Step::Rest => view! { <Rest/> }.into_any(),
         Step::Set(position) => view! { <CurrentSet position/> }.into_any(),
         Step::Over => view! { <Over/> }.into_any(),
+        }}
+    }
+}
+
+/// During a session: time since the start, and about how much is left.
+#[component]
+fn SessionClock() -> impl IntoView {
+    let ctx = ctx();
+    // (seconds since the start, estimated seconds left)
+    let times = Memo::new(move |_| {
+        let now = ctx.now.get();
+        ctx.active.with(|a| {
+            let a = a.as_ref()?;
+            let elapsed = (now / 1000 - a.started_at).max(0);
+            let resting = a.rest_until.map_or(0, |until| ((until - now) / 1000).max(0));
+            let left = i64::from(seconds_left(&a.sets, a.position, a.warmed_up)) + resting;
+            Some((elapsed, left))
+        })
+    });
+    view! {
+        <div class="session-clock" role="status">
+            <p>
+                <span>{move || times.get().map(|(elapsed, _)| clock(elapsed))}</span>
+                <span class="quiet">{move || times.get().map(|(_, left)| match left {
+                    0 => "alla fine".to_string(),
+                    left if left < 60 => "manca meno di un minuto".to_string(),
+                    left => format!("mancano circa {} min", (left + 59) / 60),
+                })}</span>
+            </p>
+            <progress
+                max="1000"
+                value=move || times.get().map_or(0, |(elapsed, left)| 1000 * elapsed / (elapsed + left).max(1))
+            ></progress>
+        </div>
     }
 }
 
@@ -736,6 +774,7 @@ fn back(ctx: Ctx) {
         a.position = a.position.saturating_sub(1);
         if let Some(set) = a.sets.get_mut(a.position) {
             set.reps = None;
+            set.at = None;
         }
     });
 }
@@ -983,6 +1022,7 @@ fn History() -> impl IntoView {
                                 <dt>{info(e).name}</dt>
                                 <dd>
                                     {sets_text(&s, e)}
+                                    {s.minutes_on(e).map(|m| view! { <span class="quiet">{format!(" · {m} min")}</span> })}
                                     {s.rating(e).map(|r| view! { <span class="quiet">{format!(" · {}", r.label().to_lowercase())}</span> })}
                                 </dd>
                             }).collect_view()}

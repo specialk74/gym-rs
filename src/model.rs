@@ -24,6 +24,8 @@ pub const RAMP_REST: u32 = 60;
 /// Seconds to do a set, for the estimated length of a session.
 const SET_TIME: u32 = 45;
 const WARMUP_TIME: u32 = 300;
+/// Pause of a strength exercise (5 repetitions) done alone.
+const LONE_STRENGTH_REST: u32 = 120;
 
 // ---------------------------------------------------------------------------
 // Exercises
@@ -214,6 +216,9 @@ pub struct SetRecord {
     pub reps: Option<u32>,
     /// Seconds of pause after it.
     pub rest: u32,
+    /// When it was recorded (Unix time, seconds); `None` if not done, or before this was kept.
+    #[serde(default)]
+    pub at: Option<i64>,
 }
 
 /// How an exercise felt, from the repetitions left in reserve.
@@ -316,8 +321,10 @@ impl Plan {
             name: "A".into(),
             blocks: vec![
                 vec![Slot::new("squat", 3, 5, 25, 150, &[])],
-                vec![Slot::new("bench", 3, 5, 20, 90, &[]), Slot::new("row", 3, 8, 15, 90, &[])],
-                vec![Slot::new("bicep", 3, 10, 10, 75, &["bicep", "db_curl", "hammer"])],
+                // the bench alone, then row and curl in turns: two different bars, plates
+                // changed only to unload (squat 25, bench 20, row 15)
+                vec![Slot::new("bench", 3, 5, 20, LONE_STRENGTH_REST, &[])],
+                vec![Slot::new("row", 3, 8, 15, 90, &[]), Slot::new("bicep", 3, 10, 10, 75, &["bicep", "db_curl", "hammer"])],
             ],
         };
         let b = Workout {
@@ -383,6 +390,28 @@ impl Plan {
         Plan { workouts: vec![a, b], ..Plan::initial() }
     }
 
+    /// Fixes a routine saved before: two exercises in turns on the same bar meant changing
+    /// its plates at every set. The second one goes in turns with the next exercise done
+    /// alone on something else, or alone after the first.
+    pub fn untangle(&mut self) {
+        for workout in &mut self.workouts {
+            while let Some(i) = workout.blocks.iter().position(|b| b.len() == 2 && same_bar(&b[0], &b[1])) {
+                let second = workout.blocks[i].pop().expect("two slots");
+                let first = &mut workout.blocks[i][0];
+                let info = first.info();
+                if info.reps.0 == info.reps.1 {
+                    first.rest = first.rest.max(LONE_STRENGTH_REST);
+                }
+                let partner = (i + 1..workout.blocks.len())
+                    .find(|&j| workout.blocks[j].len() == 1 && !same_bar(&workout.blocks[j][0], &second));
+                match partner {
+                    Some(j) => workout.blocks[j].insert(0, second),
+                    None => workout.blocks.insert(i + 1, vec![second]),
+                }
+            }
+        }
+    }
+
     /// The sets of a new session of `workout`, none done yet: the warm-up of each
     /// exercise of a block, then its sets in turns.
     pub fn records(&self, workout: usize) -> Vec<SetRecord> {
@@ -425,6 +454,11 @@ impl Plan {
     }
 }
 
+/// Both on the same barbell (same weight of bar: there is one of each).
+fn same_bar(a: &Slot, b: &Slot) -> bool {
+    matches!((a.info().equipment, b.info().equipment), (Equipment::Bar(x), Equipment::Bar(y)) if x == y)
+}
+
 fn record(slot: &Slot, reps: u32, load: u32, ramp: bool, rest: u32) -> SetRecord {
     SetRecord {
         exercise: slot.exercise.clone(),
@@ -434,6 +468,7 @@ fn record(slot: &Slot, reps: u32, load: u32, ramp: bool, rest: u32) -> SetRecord
         load,
         reps: None,
         rest,
+        at: None,
     }
 }
 
@@ -445,10 +480,21 @@ fn ramp_load(plates: &[Plates], info: &Info, load: u32, percent: u32) -> u32 {
     *loadable(plates).range(..=side).next_back().unwrap_or(&0)
 }
 
+/// Estimated seconds of a set and its pause.
+fn set_seconds(s: &SetRecord) -> u32 {
+    (if info(&s.exercise).per_leg { 2 * SET_TIME } else { SET_TIME }) + s.rest
+}
+
 /// Estimated minutes of a session.
 pub fn minutes(sets: &[SetRecord]) -> u32 {
-    let set = |s: &SetRecord| if info(&s.exercise).per_leg { 2 * SET_TIME } else { SET_TIME } + s.rest;
-    (WARMUP_TIME + sets.iter().map(set).sum::<u32>()).div_ceil(60)
+    (WARMUP_TIME + sets.iter().map(set_seconds).sum::<u32>()).div_ceil(60)
+}
+
+/// Estimated seconds still to go: the warm-up if not done, then the sets from `position`
+/// (the pause after the last one is 0).
+pub fn seconds_left(sets: &[SetRecord], position: usize, warmed_up: bool) -> u32 {
+    let warmup = if warmed_up { 0 } else { WARMUP_TIME };
+    warmup + sets.get(position..).unwrap_or_default().iter().map(set_seconds).sum::<u32>()
 }
 
 impl Session {
@@ -460,6 +506,21 @@ impl Session {
             u64::from(info.total(s.load)) * u64::from(reps)
         };
         self.sets.iter().map(set).sum()
+    }
+
+    /// Minutes spent on `exercise`: before each of its sets, the time since the set
+    /// recorded before it (or since the start). `None` without the times of the sets.
+    pub fn minutes_on(&self, exercise: &str) -> Option<i64> {
+        let mut before = self.started_at;
+        let mut total = None;
+        for s in &self.sets {
+            let Some(at) = s.at else { continue };
+            if s.exercise == exercise {
+                *total.get_or_insert(0) += at - before;
+            }
+            before = at;
+        }
+        total.map(|t: i64| (t + 30) / 60)
     }
 
     /// The exercises done, in order.
@@ -878,9 +939,14 @@ mod tests {
         let a = plan.records(0);
         let order: Vec<_> = a.iter().map(|s| (s.exercise.as_str(), s.ramp)).collect();
         assert_eq!(&order[..5], [("squat", true), ("squat", true), ("squat", false), ("squat", false), ("squat", false)]);
-        // bench warm-up, then bench and row in turns
-        let ex: Vec<_> = a[5..12].iter().map(|s| s.exercise.as_str()).collect();
-        assert_eq!(ex, ["bench", "bench", "row", "bench", "row", "bench", "row"]);
+        // bench warm-up and bench alone, then row and curl in turns: never two in turns
+        // on the same bar
+        let ex: Vec<_> = a[5..15].iter().map(|s| s.exercise.as_str()).collect();
+        assert_eq!(ex, ["bench", "bench", "bench", "bench", "row", "bicep", "row", "bicep", "row", "bicep"]);
+        for plan in TEMPLATES.iter().map(|t| Plan::template(t.0)) {
+            let blocks = plan.workouts.iter().flat_map(|w| &w.blocks);
+            assert!(blocks.filter(|b| b.len() == 2).all(|b| !same_bar(&b[0], &b[1])));
+        }
         // squat warm-up: 50% and 75% of 58 kg
         assert_eq!((a[0].target_load, a[1].target_load), (10 * KG, 17 * KG));
         assert_eq!(a.last().unwrap().rest, 0);
@@ -918,7 +984,7 @@ mod tests {
     #[test]
     fn reps_then_weight() {
         let mut plan = Plan::initial();
-        plan.workouts[0].blocks[2][0].reps = 12;
+        plan.workouts[0].blocks[2][1].reps = 12;
         plan.workouts[1].blocks[1][1].reps = 5;
         plan.workouts[1].blocks[2][1].reps = 12;
         let a = session(&plan, 0, |_| ());
@@ -1064,5 +1130,54 @@ mod tests {
         assert_eq!(kg(58 * KG), "58");
         assert_eq!(kg(10_500), "10,5");
         assert_eq!(clock(450), "7:30");
+    }
+
+    #[test]
+    fn routine_saved_before_untangled() {
+        let mut old = Plan::initial();
+        let a = &mut old.workouts[0];
+        a.blocks = vec![
+            a.blocks[0].clone(),
+            vec![Slot::new("bench", 3, 5, 22, 90, &[]), Slot::new("row", 3, 9, 16, 90, &[])],
+            vec![Slot::new("hammer", 3, 11, 12, 75, &["bicep", "db_curl", "hammer"])],
+        ];
+        let b = old.workouts[1].clone();
+        old.untangle();
+        let a = &old.workouts[0].blocks;
+        assert_eq!(a.len(), 3);
+        // the bench keeps its weight, with a longer pause now that it is alone
+        assert_eq!((a[1].len(), a[1][0].load, a[1][0].rest), (1, 22 * KG, LONE_STRENGTH_REST));
+        let pair: Vec<_> = a[2].iter().map(|s| (s.exercise.as_str(), s.reps, s.load)).collect();
+        assert_eq!(pair, [("row", 9, 16 * KG), ("hammer", 11, 12 * KG)]);
+        assert_eq!(old.workouts[1], b);
+        // nobody to go with: alone after
+        let mut two = Plan::initial();
+        two.workouts[0].blocks = vec![vec![Slot::new("squat", 3, 5, 25, 150, &[]), Slot::new("bench", 3, 5, 20, 90, &[])]];
+        two.untangle();
+        assert_eq!(two.workouts[0].blocks.iter().map(Vec::len).collect::<Vec<_>>(), [1, 1]);
+    }
+
+    #[test]
+    fn time_left_and_spent() {
+        let plan = Plan::initial();
+        let mut s = session(&plan, 0, |_| ());
+        let all = seconds_left(&s.sets, 0, false);
+        assert_eq!(all.div_ceil(60), minutes(&s.sets));
+        assert!(seconds_left(&s.sets, 1, true) < all - WARMUP_TIME);
+        assert_eq!(seconds_left(&s.sets, s.sets.len(), true), 0);
+        // without the times of the sets
+        assert_eq!(s.minutes_on("squat"), None);
+        // squat from 0 to 10 minutes, then bench at 12 and 14 (the rest skipped)
+        s.started_at = 0;
+        let squat: Vec<_> = (0..s.sets.len()).filter(|&i| s.sets[i].exercise == "squat").collect();
+        for (n, &i) in squat.iter().enumerate() {
+            s.sets[i].at = Some(120 * (n as i64 + 1));
+        }
+        let bench = squat.last().unwrap() + 1;
+        s.sets[bench].at = Some(720);
+        s.sets[bench + 1].at = Some(840);
+        assert_eq!(s.minutes_on("squat"), Some(10));
+        assert_eq!(s.minutes_on("bench"), Some(4));
+        assert_eq!(s.minutes_on("row"), None);
     }
 }

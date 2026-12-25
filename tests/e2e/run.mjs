@@ -146,9 +146,10 @@ try {
             await shot('0-chi-si-allena');
             await addPerson('Marco', 'Adulto');
             await has('questo sarà il primo');
-            await has('Seduta A · circa 39 min');
+            await has('Seduta A · circa 40 min');
             await has('Squat 3×5');
-            await has('Bench 3×5 + Rematore 3×8');
+            await has('Bench 3×5');
+            await has('Rematore 3×8 + Bicep 3×10');
             await tap("Fai l'altra seduta");
             await has('Seduta B');
             await has('Military 3×8 + Trazioni negative 3×3');
@@ -160,7 +161,9 @@ try {
             await tap('Inizia allenamento');
             await tap('100 Jumping jack');
             await shot('2-riscaldamento');
+            await has('mancano circa 40 min');
             await tap('Passa ai pesi');
+            await has('mancano circa 35 min');
             await has('riscaldamento 1 di 2');
             await has('5×28 kg');
             await has('10 per lato · bilanciere da 8 kg');
@@ -198,6 +201,8 @@ try {
             assert(sets.length === 15, `${sets.length} sets`);
             assert(sets[0].reps === 4 && sets[0].load === 11000 && sets[0].ramp === 1, 'first set');
             assert(sets[1].reps === 3 && sets[2].reps === null && sets[3].reps === 5 && sets[5].reps === null, 'sets');
+            const now = Date.now() / 1000;
+            assert(sets[0].at > now - 600 && sets[0].at <= sets[1].at && sets[2].at === null, 'times of the sets');
         },
         async 'elimina dallo storico'() {
             await tap('Storico');
@@ -250,7 +255,7 @@ try {
                 .run(now - (41 - i * 7) * 86400, now - (41 - i * 7) * 86400 + 2400, id));
             [[62, -3000], [55, -2000], [48, -1000]].forEach(([days, less], i) => {
                 d.prepare('INSERT INTO sessions (id, profile, started_at, ended_at, workout, light) SELECT ?, profile, ?, ?, workout, light FROM sessions WHERE id = ?').run(`old${i}`, now - days * 86400, now - days * 86400 + 2500, all[0].id);
-                d.prepare('INSERT INTO sets SELECT ?, position, exercise, ramp, target_reps, target_load + ?, load + ?, reps, rest FROM sets WHERE session_id = ?').run(`old${i}`, less, less, all[0].id);
+                d.prepare('INSERT INTO sets (session_id, position, exercise, ramp, target_reps, target_load, load, reps, rest) SELECT ?, position, exercise, ramp, target_reps, target_load + ?, load + ?, reps, rest FROM sets WHERE session_id = ?').run(`old${i}`, less, less, all[0].id);
             });
             d.close();
             await reload();

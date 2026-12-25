@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS sets (
 	load INTEGER NOT NULL,
 	reps INTEGER, -- NULL: not done
 	rest INTEGER NOT NULL, -- seconds of pause after it
+	at INTEGER, -- Unix time it was recorded; NULL: not done, or before this was kept
 	PRIMARY KEY (session_id, position)
 );
 ";
@@ -53,7 +54,18 @@ pub fn init(dir: &Path) -> anyhow::Result<()> {
     std::fs::create_dir_all(dir)?;
     let conn = Connection::open(dir.join("gym.db"))?;
     conn.execute_batch(SCHEMA)?;
+    migrate(&conn)?;
     DB.set(Mutex::new(conn)).map_err(|_| anyhow::anyhow!("database already open"))
+}
+
+/// Brings a database made by an older version up to date.
+fn migrate(conn: &Connection) -> Result<()> {
+    let has_at: bool =
+        conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('sets') WHERE name = 'at')", [], |r| r.get(0))?;
+    if !has_at {
+        conn.execute("ALTER TABLE sets ADD COLUMN at INTEGER", [])?;
+    }
+    Ok(())
 }
 
 /// Runs `f` on the database.
@@ -93,6 +105,7 @@ pub fn load(conn: &mut Connection, profile: i64) -> Result<Data> {
     let profile = if plan.is_some() { profile } else { 0 };
     // a routine saved by an older version is replaced by the current one
     let mut plan = plan.and_then(|json| from_json(&json).ok()).unwrap_or_else(Plan::initial);
+    plan.untangle();
     plan.plates = plates(conn)?;
 
     let mut stmt = conn.prepare(
@@ -114,7 +127,7 @@ pub fn load(conn: &mut Connection, profile: i64) -> Result<Data> {
         })?
         .collect::<Result<Vec<_>>>()?;
     let mut stmt = conn.prepare(
-        "SELECT exercise, ramp, target_reps, target_load, load, reps, rest
+        "SELECT exercise, ramp, target_reps, target_load, load, reps, rest, at
          FROM sets WHERE session_id = ? ORDER BY position",
     )?;
     for session in &mut sessions {
@@ -128,6 +141,7 @@ pub fn load(conn: &mut Connection, profile: i64) -> Result<Data> {
                     load: r.get(4)?,
                     reps: r.get(5)?,
                     rest: r.get(6)?,
+                    at: r.get(7)?,
                 })
             })?
             .collect::<Result<_>>()?;
@@ -170,8 +184,8 @@ pub fn save_session(conn: &mut Connection, s: &Session) -> Result<()> {
     )?;
     for (i, set) in s.sets.iter().enumerate() {
         tx.execute(
-            "INSERT INTO sets (session_id, position, exercise, ramp, target_reps, target_load, load, reps, rest)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO sets (session_id, position, exercise, ramp, target_reps, target_load, load, reps, rest, at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
                 s.id,
                 i as i64,
@@ -181,7 +195,8 @@ pub fn save_session(conn: &mut Connection, s: &Session) -> Result<()> {
                 set.target_load,
                 set.load,
                 set.reps,
-                set.rest
+                set.rest,
+                set.at
             ],
         )?;
     }
