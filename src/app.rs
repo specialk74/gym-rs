@@ -368,7 +368,7 @@ pub fn App() -> impl IntoView {
                         let name = profiles.into_iter().find(|p| p.id == id).map(|p| p.name);
                         Some(view! {
                             <p class="who">
-                                {name}
+                                <span>{name}<span class="version">{format!("v{}", crate::VERSION)}</span></span>
                                 <button
                                     class="plain"
                                     disabled=move || ctx.active.with(Option::is_some)
@@ -423,7 +423,7 @@ fn Who() -> impl IntoView {
         });
     };
     view! {
-        <h1>"Chi si allena?"</h1>
+        <h1>"Chi si allena?" <span class="version">{format!("v{}", crate::VERSION)}</span></h1>
         <p class="quiet">"Ognuno ha la sua scheda, il suo storico e i suoi progressi. Il telefono se lo ricorda."</p>
         <div class="people">
             {profiles.into_iter().map(|p| view! {
@@ -1276,7 +1276,6 @@ fn Routine() -> impl IntoView {
         <p class="quiet">"Le sedute si alternano. Le modifiche valgono dal prossimo allenamento."</p>
         {workouts}
         <p class="quiet">"Dischi e bilancieri sono nella pagina Attrezzi."</p>
-        <p class="quiet small center">{format!("Gym v{}", crate::VERSION)}</p>
         {move || changed().then(|| view! {
             <div class="save">
                 <button on:click=move |_| draft.set(saved.get_value())>"Annulla"</button>

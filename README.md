@@ -95,7 +95,7 @@ Il server non ha password: va tenuto dentro la rete di casa o Tailscale.
 
 `.github/workflows/ci.yml`, a ogni push: clippy, test, test dell'interfaccia in Chrome, build per
 il Pi (`armv7-unknown-linux-musleabihf`, binario statico, con `cargo zigbuild`). Ogni push su
-`main` è una versione (`tools/version.sh`: MAJOR.MINOR da Cargo.toml, PATCH + numero di commit)
+`main` è una versione (`tools/version.sh`: MAJOR.MINOR da Cargo.toml, PATCH + numero di commit); l'app la mostra in alto, accanto al nome
 pubblicata come GitHub Release `vX.Y.Z` con `gym-X.Y.Z-armv7-unknown-linux-musleabihf.tar.gz`
 (binario, `site/`, `gym.service`, `install-release.sh`, `backup-db.sh`). Si tengono le ultime 5.
 Dependabot apre ogni lunedì le pull request di aggiornamento; minori e patch vengono unite da sole
