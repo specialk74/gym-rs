@@ -11,7 +11,7 @@ use crate::api::{create_profile, delete_session, get_data, save_plan, save_sessi
 use crate::device;
 use crate::model::{
     Bar, BarKind, CATALOG, Grip, Data, Equipment, Feel, Info, KG, LONG_BREAK_DAYS, PLATE_SIZES, Plan, Plates, Rating,
-    Session, SetRecord, TEMPLATES, clock, find_bar, info, kg, load, minutes, most, seconds_left, step_load,
+    Session, SetRecord, TEMPLATES, clock, find_bar, info, kg, load, minutes, most, ratable, rate, seconds_left, step_load,
     suggestions,
 };
 
@@ -124,11 +124,11 @@ impl Ctx {
         self.syncing.set(true);
         spawn_local(async move {
             for session in self.outbox.get_untracked() {
-                let id = session.id.clone();
-                if save_session(session).await.is_err() {
+                if save_session(session.clone()).await.is_err() {
                     break;
                 }
-                self.outbox.update(|all| all.retain(|s| s.id != id));
+                // rated again meanwhile: the new version still has to go
+                self.outbox.update(|all| all.retain(|s| *s != session));
                 device::write("outbox", &self.outbox.get_untracked());
             }
             let profile = self.profile.get_untracked();
@@ -266,6 +266,22 @@ impl Ctx {
         self.sync();
     }
 
+    /// Rates an exercise of a session already saved, also without network: the session
+    /// is sent again.
+    fn rate_past(self, id: &str, exercise: &str, rating: Rating) {
+        let Some(mut data) = self.data.get_untracked() else { return };
+        let Some(session) = data.sessions.iter_mut().find(|s| s.id == id) else { return };
+        rate(&mut session.feel, exercise, rating);
+        let session = session.clone();
+        self.outbox.update(|all| {
+            all.retain(|s| s.id != id);
+            all.push(session);
+        });
+        device::write("outbox", &self.outbox.get_untracked());
+        self.set_data(data);
+        self.sync();
+    }
+
     fn decline(self, about: &str) {
         let last = self.last_session();
         self.declined.update(|d| {
@@ -340,6 +356,7 @@ pub fn App() -> impl IntoView {
         });
     });
 
+    let nobody = Memo::new(move |_| ctx.data.with(|d| d.as_ref().is_some_and(|d| d.profile == 0)));
     let tab_button = move |tab: Tab, name: &'static str| {
         view! {
             <button
@@ -381,13 +398,20 @@ pub fn App() -> impl IntoView {
                 }
                 .into_any()
             }}
-            {move || match ctx.tab.get() {
-                _ if ctx.choosing.get() || ctx.data.with(|d| d.as_ref().is_some_and(|d| d.profile == 0)) => ().into_any(),
-                Tab::Workout => view! { <Workout/> }.into_any(),
-                Tab::History => view! { <History/> }.into_any(),
-                Tab::Progress => view! { <Progress/> }.into_any(),
-                Tab::Routine => view! { <Routine/> }.into_any(),
-                Tab::Gear => view! { <GearPage/> }.into_any(),
+            {move || {
+                // the pages start again when the data change, but not the history: there a
+                // session being rated must stay open
+                if ctx.tab.get() != Tab::History {
+                    ctx.data.track();
+                }
+                match ctx.tab.get() {
+                    _ if ctx.choosing.get() || nobody.get() => ().into_any(),
+                    Tab::Workout => view! { <Workout/> }.into_any(),
+                    Tab::History => view! { <History/> }.into_any(),
+                    Tab::Progress => view! { <Progress/> }.into_any(),
+                    Tab::Routine => view! { <Routine/> }.into_any(),
+                    Tab::Gear => view! { <GearPage/> }.into_any(),
+                }
             }}
         </main>
         <nav>
@@ -904,7 +928,7 @@ fn Rest() -> impl IntoView {
                 </section>
             }
         })}
-        <HowItFelt/>
+        {just_finished(&active).map(|exercise| view! { <HowItFelt exercise/> })}
         <button class="primary big" on:click=move |_| ctx.edit(|a| a.rest_until = None)>"Riprendi"</button>
         <div class="buttons">
             <button on:click=move |_| back(ctx)>"Indietro"</button>
@@ -920,50 +944,51 @@ fn Rest() -> impl IntoView {
     .into_any()
 }
 
-/// After the last set of an exercise: how did it feel?
+/// The three answers to "how did it feel?".
 #[component]
-fn HowItFelt() -> Option<impl IntoView> {
+fn Ratings(name: &'static str, rated: Signal<Option<Rating>>, rate: impl Fn(Rating) + Copy + 'static) -> impl IntoView {
+    view! {
+        <p class="quiet small">"Quante ripetizioni avresti potuto fare ancora, nell'ultima serie?"</p>
+        <div class="ratings" role="group" aria-label=format!("Com'è andato {name}")>
+            {Rating::ALL.map(|r| view! {
+                <button
+                    class:selected=move || rated.get() == Some(r)
+                    aria-pressed=move || (rated.get() == Some(r)).to_string()
+                    on:click=move |_| rate(r)
+                >
+                    {r.label()}
+                    <small>{r.reserve()}</small>
+                </button>
+            }).collect_view()}
+        </div>
+    }
+}
+
+/// During a session: how did `exercise` feel?
+#[component]
+fn HowItFelt(exercise: String) -> impl IntoView {
     let ctx = ctx();
-    let finished = ctx.active.with_untracked(|a| {
-        let a = a.as_ref()?;
-        let set = a.sets.get(a.position.checked_sub(1)?)?;
-        let last = a.sets[a.position..].iter().all(|s| s.exercise != set.exercise);
-        (last && !set.ramp && set.reps.is_some()).then(|| set.exercise.clone())
-    });
-    let exercise = finished?;
     let name = info(&exercise).name;
     let exercise = StoredValue::new(exercise);
-    let rated = move || {
+    let rated = Signal::derive(move || {
         ctx.active.with(|a| {
             let a = a.as_ref()?;
             exercise.with_value(|e| a.feel.iter().find(|f| f.exercise == *e).map(|f| f.rating))
         })
-    };
-    let rate = move |rating| {
-        ctx.edit(|a| {
-            let exercise = exercise.get_value();
-            a.feel.retain(|f| f.exercise != exercise);
-            a.feel.push(Feel { exercise, rating });
-        });
-    };
-    Some(view! {
+    });
+    view! {
         <section class="card feel">
             <h2>{format!("Com'è andato {name}?")}</h2>
-            <p class="quiet small">"Quante ripetizioni avresti potuto fare ancora, nell'ultima serie?"</p>
-            <div class="ratings" role="group" aria-label=format!("Com'è andato {name}")>
-                {Rating::ALL.map(|r| view! {
-                    <button
-                        class:selected=move || rated() == Some(r)
-                        aria-pressed=move || (rated() == Some(r)).to_string()
-                        on:click=move |_| rate(r)
-                    >
-                        {r.label()}
-                        <small>{r.reserve()}</small>
-                    </button>
-                }).collect_view()}
-            </div>
+            <Ratings name rated rate=move |r| ctx.edit(|a| exercise.with_value(|e| rate(&mut a.feel, e, r)))/>
         </section>
-    })
+    }
+}
+
+/// The exercise whose last set has just been done.
+fn just_finished(a: &Active) -> Option<String> {
+    let set = a.sets.get(a.position.checked_sub(1)?)?;
+    let last = a.sets[a.position..].iter().all(|s| s.exercise != set.exercise);
+    (last && !set.ramp && set.reps.is_some()).then(|| set.exercise.clone())
 }
 
 #[component]
@@ -972,10 +997,16 @@ fn Over() -> impl IntoView {
     let done = ctx.active.with_untracked(|a| {
         a.as_ref().map(|a| (a.sets.iter().filter(|s| s.reps.is_some()).count(), a.sets.len()))
     });
+    // decided once, so that a card stays there after the answer, to change it
+    let unrated: Vec<String> = ctx.active.with_untracked(|a| {
+        let Some(a) = a else { return vec![] };
+        let rated = |e: &str| a.feel.iter().any(|f| f.exercise == e);
+        ratable(&a.sets).into_iter().filter(|e| !rated(e)).map(String::from).collect()
+    });
     view! {
         <h1>"Allenamento finito"</h1>
         <p>{done.map(|(done, all)| format!("{done} serie fatte su {all}."))}</p>
-        <HowItFelt/>
+        {unrated.into_iter().map(|exercise| view! { <HowItFelt exercise/> }).collect_view()}
         <button class="primary big" on:click=move |_| ctx.finish()>"Salva"</button>
         <div class="buttons"><button on:click=move |_| back(ctx)>"Indietro"</button></div>
     }
@@ -1004,47 +1035,115 @@ fn History() -> impl IntoView {
             }
         });
     };
+    let empty = Memo::new(move |_| ctx.data.with(|d| d.as_ref().is_none_or(|d| d.sessions.is_empty())));
+    let bars = Memo::new(move |_| ctx.data.with(|d| d.as_ref().map(|d| d.plan.bars.clone()).unwrap_or_default()));
     view! {
         <h1>"Storico"</h1>
         {move || {
-            let (sessions, bars) = ctx.data.get().map(|d| (d.sessions, d.plan.bars)).unwrap_or_default();
-            if sessions.is_empty() {
+            if empty.get() {
                 return view! { <p class="quiet">"Qui troverai gli allenamenti fatti."</p> }.into_any();
             }
-            sessions.into_iter().map(|s| {
-                let id = s.id.clone();
-                let waiting = ctx.outbox.with(|all| all.iter().any(|w| w.id == s.id));
-                view! {
-                    <details class="card">
-                        <summary>
-                            <strong>{device::date(s.started_at, true)}</strong>
-                            <span class="quiet">
-                                {format!(
-                                    "Seduta {} · {} min · {}{}{}",
-                                    s.workout,
-                                    (s.ended_at - s.started_at) / 60,
-                                    volume_text(&bars, &s),
-                                    if s.light { " · leggera" } else { "" },
-                                    if waiting { " · da inviare" } else { "" },
-                                )}
-                            </span>
-                        </summary>
-                        <dl>
-                            {s.exercises().into_iter().map(|e| view! {
-                                <dt>{info(e).name}</dt>
-                                <dd>
-                                    {sets_text(&bars, &s, e)}
-                                    {s.minutes_on(e).map(|m| view! { <span class="quiet">{format!(" · {m} min")}</span> })}
-                                    {s.rating(e).map(|r| view! { <span class="quiet">{format!(" · {}", r.label().to_lowercase())}</span> })}
-                                </dd>
-                            }).collect_view()}
-                        </dl>
-                        <button class="plain" on:click=move |_| delete(id.clone())>"Elimina"</button>
-                    </details>
-                }
-            }).collect_view().into_any()
+            let bars = StoredValue::new(bars.get());
+            // by id: a session stays open while its ratings change
+            view! {
+                <For
+                    each=move || ctx.data.with(|d| d.as_ref().map(|d| d.sessions.clone()).unwrap_or_default())
+                    key=|s| s.id.clone()
+                    let:s
+                >
+                    <PastSession session=s bars delete/>
+                </For>
+            }.into_any()
         }}
     }
+}
+
+#[component]
+fn PastSession(
+    session: Session,
+    bars: StoredValue<Vec<Bar>>,
+    delete: impl Fn(String) + Copy + Send + 'static,
+) -> impl IntoView {
+    let ctx = ctx();
+    let s = session;
+    let id = StoredValue::new(s.id.clone());
+    let waiting = move || ctx.outbox.with(|all| id.with_value(|id| all.iter().any(|w| w.id == *id)));
+    let can_rate: Vec<String> = ratable(&s.sets).into_iter().map(String::from).collect();
+    view! {
+        <details class="card">
+            <summary>
+                <strong>{device::date(s.started_at, true)}</strong>
+                <span class="quiet">
+                    {format!(
+                        "Seduta {} · {} min · {}{}",
+                        s.workout,
+                        (s.ended_at - s.started_at) / 60,
+                        bars.with_value(|bars| volume_text(bars, &s)),
+                        if s.light { " · leggera" } else { "" },
+                    )}
+                    {move || waiting().then_some(" · da inviare")}
+                </span>
+            </summary>
+            <dl>
+                {s.exercises().into_iter().map(|e| {
+                    let sets = bars.with_value(|bars| sets_text(bars, &s, e));
+                    let can_rate = can_rate.iter().any(|c| c == e);
+                    view! { <PastExercise id exercise=e.to_string() sets minutes=s.minutes_on(e) can_rate/> }
+                }).collect_view()}
+            </dl>
+            <button class="plain" on:click=move |_| delete(id.get_value())>"Elimina"</button>
+        </details>
+    }
+    .into_any()
+}
+
+/// An exercise of a past session, whose rating can still be given or changed.
+#[component]
+fn PastExercise(
+    /// Of the session.
+    id: StoredValue<String>,
+    exercise: String,
+    sets: String,
+    minutes: Option<i64>,
+    can_rate: bool,
+) -> impl IntoView {
+    let ctx = ctx();
+    let name = info(&exercise).name;
+    let exercise = StoredValue::new(exercise);
+    let open = RwSignal::new(false);
+    let rated = Signal::derive(move || {
+        ctx.data.with(|d| {
+            let session = id.with_value(|id| d.as_ref()?.sessions.iter().find(|s| s.id == *id))?;
+            exercise.with_value(|e| session.rating(e))
+        })
+    });
+    view! {
+        <dt>{name}</dt>
+        <dd>
+            {sets}
+            {minutes.map(|m| view! { <span class="quiet">{format!(" · {m} min")}</span> })}
+            {move || rated.get().map(|r| view! { <span class="quiet">{format!(" · {}", r.label().to_lowercase())}</span> })}
+            {can_rate.then(|| view! {
+                <button
+                    class="small rate"
+                    aria-label=format!("Giudizio {name}")
+                    aria-expanded=move || open.get().to_string()
+                    on:click=move |_| open.update(|o| *o = !*o)
+                >
+                    {move || if rated.get().is_some() { "Cambia giudizio" } else { "Com'è andato?" }}
+                </button>
+            })}
+        </dd>
+        {move || open.get().then(|| view! {
+            <dd class="wide">
+                <Ratings name rated rate=move |r| {
+                    ctx.rate_past(&id.get_value(), &exercise.get_value(), r);
+                    open.set(false);
+                }/>
+            </dd>
+        })}
+    }
+    .into_any()
 }
 
 // ---------------------------------------------------------------------------

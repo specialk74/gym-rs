@@ -52,7 +52,8 @@ Ogni proposta va accettata; una per esercizio.
   zavorra di 2 kg). Il rematore inverso arriva a 12: poi si rende più difficile abbassando la sbarra.
 - **Com'è andato** (alla fine di ogni esercizio, facoltativo): *Facile* (3 o più ripetizioni di
   riserva) propone l'aumento già dopo una seduta; *Giusto* (1–2) segue la regola normale; *Al limite*
-  (nessuna) non fa aumentare.
+  (nessuna) non fa aumentare. Quelli non dati si possono dare in "Allenamento finito", prima di
+  salvare; dallo Storico si danno o si cambiano anche dopo.
 - **Non completato per 2 sedute di fila**: circa 10% in meno.
 - **Rotazione**: dopo 6 sedute con lo stesso esercizio complementare, propone il successivo.
 - Le serie saltate e il riscaldamento non contano. Dopo 14 giorni di stop viene offerta una seduta

@@ -370,6 +370,25 @@ pub struct Feel {
     pub rating: Rating,
 }
 
+/// Rates `exercise`, in place of the rating it had.
+pub fn rate(feel: &mut Vec<Feel>, exercise: &str, rating: Rating) {
+    match feel.iter_mut().find(|f| f.exercise == exercise) {
+        Some(f) => f.rating = rating,
+        None => feel.push(Feel { exercise: exercise.into(), rating }),
+    }
+}
+
+/// The exercises that can be rated, in order: at least one set done, warm-up aside.
+pub fn ratable(sets: &[SetRecord]) -> Vec<&str> {
+    let mut seen: Vec<&str> = Vec::new();
+    for s in sets.iter().filter(|s| !s.ramp && s.reps.is_some()) {
+        if !seen.contains(&s.exercise.as_str()) {
+            seen.push(&s.exercise);
+        }
+    }
+    seen
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Session {
     /// Made on the phone, so that sending it twice saves it once.
@@ -1283,6 +1302,28 @@ mod tests {
         let mut failed = rate(Rating::Easy);
         failed.sets.iter_mut().filter(|s| s.exercise == "squat" && !s.ramp).for_each(|s| s.reps = Some(4));
         assert!(squat(&[failed.clone(), failed]).unwrap().starts_with("Non completato"));
+    }
+
+    #[test]
+    fn rating_what_was_done() {
+        let plan = Plan::initial();
+        // deadlift: only its first set; military: only skipped sets
+        let mut first = true;
+        let mut s = session(&plan, 1, |_| ());
+        for set in s.sets.iter_mut().filter(|s| !s.ramp) {
+            if set.exercise == "military" || (set.exercise == "deadlift" && !std::mem::take(&mut first)) {
+                set.reps = None;
+            }
+        }
+        assert_eq!(ratable(&s.sets), ["deadlift", "negative", "lunge", "inv_row"]);
+        // only the warm-up done
+        s.sets.iter_mut().filter(|s| !s.ramp).for_each(|s| s.reps = None);
+        assert!(ratable(&s.sets).is_empty());
+
+        rate(&mut s.feel, "deadlift", Rating::Easy);
+        rate(&mut s.feel, "lunge", Rating::Right);
+        rate(&mut s.feel, "deadlift", Rating::Hard);
+        assert_eq!((s.rating("deadlift"), s.rating("lunge"), s.feel.len()), (Some(Rating::Hard), Some(Rating::Right), 2));
     }
 
     #[test]

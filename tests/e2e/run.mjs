@@ -121,8 +121,10 @@ try {
     const heading = () => js(`document.querySelector('main h1')?.textContent ?? ''`);
     const rate = (label) => js(`[...document.querySelectorAll('.ratings button')]
         .find((b) => b.innerText.startsWith(${JSON.stringify(label)})).click()`);
-    // a whole session, every set as planned; `ratings`: exercise -> how it felt
+    // a whole session, every set as planned; `ratings`: exercise -> how it felt.
+    // Returns the exercises asked about at the end
     const workout = async (name, ratings = {}) => {
+        let left;
         await has(`Seduta ${name}`);
         await tap('Inizia allenamento');
         await tap('Passa ai pesi');
@@ -137,11 +139,16 @@ try {
                     if (SHOTS && exercise === 'Squat') await shot('4b-com-e-andato');
                 }
             }
-            if (h === 'Allenamento finito') break;
+            if (h === 'Allenamento finito') {
+                left = await js(`[...document.querySelectorAll('.feel h2')].map((h) => h.textContent.slice("Com'è andato ".length, -1)).join()`);
+                if (SHOTS) await shot(`4c-finito-${name}`);
+                break;
+            }
             await tap(h.startsWith('Pausa') ? 'Riprendi' : 'Fatto');
         }
         await tap('Salva');
         await has('Inizia allenamento');
+        return left;
     };
 
     const TESTS = {
@@ -217,7 +224,8 @@ try {
             await tap('Allenamento');
         },
         async 'sedute alternate, una senza server; poi le proposte'() {
-            await workout('A', { Squat: 'Facile', Bench: 'Al limite' });
+            const left = await workout('A', { Squat: 'Facile', Bench: 'Al limite' });
+            assert(left === 'Rematore,Bicep', `asked at the end: ${left}`);
             await waitFor('first saved', () => query('SELECT * FROM sessions').length === 1);
             const feel = JSON.parse(query('SELECT feel FROM sessions')[0].feel);
             assert(feel.length === 2 && feel[0].exercise === 'squat' && feel[0].rating === 'easy'
@@ -229,14 +237,33 @@ try {
                 ['.wasm', '.js', '.css'].every((e) => k.some((r) => r.url.includes('/pkg/') && r.url.endsWith(e))))`));
             await stopServer();
             await reload();
-            await workout('B');
+            const all = await workout('B');
+            assert(all === 'Deadlift,Military,Trazioni negative,Affondi,Rematore inverso', `asked at the end: ${all}`);
             await tap('Storico');
             await has('da inviare');
+            // a rating forgotten, given later and without server; the session stays open
+            await js(`document.querySelector('summary').click()`);
+            await tap('Giudizio Deadlift');
+            await has('Quante ripetizioni');
+            await shot('4d-giudizio-dopo');
+            await rate('Al limite');
+            await has('· al limite');
+            assert(await js(`document.querySelector('details').open`), 'session closed after rating');
             await tap('Allenamento');
             errors.length = 0; // failed requests while offline are expected
             await startServer();
             await reload();
             await waitFor('second sent', () => query('SELECT * FROM sessions').length === 2);
+            const later = () => query("SELECT feel FROM sessions WHERE workout = 'B'")[0].feel;
+            assert(later() === '[{"exercise":"deadlift","rating":"hard"}]', `rated later: ${later()}`);
+            // changed, with the server
+            await tap('Storico');
+            await js(`document.querySelector('summary').click()`);
+            await tap('Giudizio Deadlift');
+            await rate('Giusto');
+            await waitFor('rating changed', () => later() === '[{"exercise":"deadlift","rating":"right"}]');
+            assert(query('SELECT * FROM sessions').length === 2, 'session duplicated');
+            await tap('Allenamento');
             await workout('A');
             await workout('B');
             await has('3×5 58 kg → 3×5 60 kg');

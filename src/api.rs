@@ -22,7 +22,7 @@ pub async fn create_profile(name: String, template: String) -> Result<i64, Serve
         .ok_or_else(|| ServerFnError::new(format!("C'è già qualcuno che si chiama {name}.")))
 }
 
-/// Saves a finished session; sending it again changes nothing.
+/// Saves a finished session; sending it again replaces it (a rating changed later).
 #[server(input = Json)]
 pub async fn save_session(session: Session) -> Result<(), ServerFnError> {
     Ok(crate::db::with(|conn| crate::db::save_session(conn, &session))?)
